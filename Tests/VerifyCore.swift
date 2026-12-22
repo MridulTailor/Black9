@@ -11,6 +11,7 @@ struct VerifyCore {
         try testMLXWirePayload()
         testMLXCacheDiscoveryParsing()
         try testToolSchemasAndSecurity()
+        testMathRendering()
         print("ALL CORE CHECKS PASSED")
     }
 
@@ -252,5 +253,30 @@ struct VerifyCore {
         )
         let oObj = try JSONSerialization.jsonObject(with: oData) as! [String: Any]
         assert((oObj["tools"] as? [[String: Any]])?.count == 7)
+    }
+
+    static func testMathRendering() {
+        let exactPromptOut = MathFormatter.formatInlineMath(in: "The result of the calculation $ \\sqrt{144} + 2^{10} $ is 1036.")
+        assert(exactPromptOut == "The result of the calculation √144 + 2¹⁰ is 1036.", "Got: \(exactPromptOut)")
+
+        let parenOut = MathFormatter.formatInlineMath(in: "Check \\( \\alpha^2 + \\beta_1 \\geq 0 \\) done.")
+        assert(parenOut == "Check α² + β₁ ≥ 0 done.", "Got: \(parenOut)")
+
+        // Currency and inline code must stay untouched
+        let currency = MathFormatter.formatInlineMath(in: "Costs $50 and $100 total.")
+        assert(currency == "Costs $50 and $100 total.", "Got: \(currency)")
+
+        let codeSpan = MathFormatter.formatInlineMath(in: "Run `$HOME + $USER` now.")
+        assert(codeSpan == "Run `$HOME + $USER` now.", "Got: \(codeSpan)")
+
+        // Display math block
+        let blocks = MarkdownParser.parse("$$\n\\frac{a + b}{2}\n$$")
+        assert(blocks.count == 1)
+        if case .mathBlock(_, let latex) = blocks[0] {
+            let frac = MathFormatter.extractTopLevelFraction(latex)
+            assert(frac?.numerator == "a + b" && frac?.denominator == "2")
+        } else {
+            assertionFailure("Expected mathBlock")
+        }
     }
 }

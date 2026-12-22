@@ -8,6 +8,7 @@ enum MarkdownBlock: Identifiable {
     case blockquote(id: Int, text: String)
     case code(id: Int, language: String, content: String)
     case table(id: Int, headers: [String], rows: [[String]])
+    case mathBlock(id: Int, latex: String)
     case divider(id: Int)
 
     enum ListMarker: Equatable {
@@ -24,6 +25,7 @@ enum MarkdownBlock: Identifiable {
         case .blockquote(let id, _): return id
         case .code(let id, _, _): return id
         case .table(let id, _, _): return id
+        case .mathBlock(let id, _): return id
         case .divider(let id): return id
         }
     }
@@ -64,6 +66,10 @@ struct FastMarkdownView: View {
                 case .table(_, let headers, let rows):
                     MarkdownTableView(headers: headers, rows: rows)
                         .padding(.vertical, 2)
+
+                case .mathBlock(_, let latex):
+                    MathBlockView(latex: latex)
+                        .padding(.vertical, 3)
 
                 case .divider:
                     Divider()
@@ -117,7 +123,43 @@ enum MarkdownParser {
                 continue
             }
 
-            // 3. Horizontal rule (---, ***, ___)
+            // 3. Display Math Block ($$ ... $$ or \[ ... \])
+            if trimmed.hasPrefix("$$") || trimmed.hasPrefix("\\[") {
+                let isBracket = trimmed.hasPrefix("\\[")
+                let openDelim = isBracket ? "\\[" : "$$"
+                let closeDelim = isBracket ? "\\]" : "$$"
+                let afterOpen = String(trimmed.dropFirst(openDelim.count))
+
+                if let closeRange = afterOpen.range(of: closeDelim), !afterOpen.isEmpty {
+                    let inner = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    add(.mathBlock(id: nextID, latex: inner))
+                    i += 1
+                    continue
+                }
+
+                var mathLines: [String] = []
+                if !afterOpen.trimmingCharacters(in: .whitespaces).isEmpty {
+                    mathLines.append(afterOpen)
+                }
+                i += 1
+                while i < lines.count {
+                    let cur = lines[i]
+                    if let closeRange = cur.range(of: closeDelim) {
+                        let head = String(cur[..<closeRange.lowerBound])
+                        if !head.trimmingCharacters(in: .whitespaces).isEmpty {
+                            mathLines.append(head)
+                        }
+                        i += 1
+                        break
+                    }
+                    mathLines.append(cur)
+                    i += 1
+                }
+                add(.mathBlock(id: nextID, latex: mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)))
+                continue
+            }
+
+            // 4. Horizontal rule (---, ***, ___)
             if isHorizontalRule(trimmed) {
                 add(.divider(id: nextID))
                 i += 1
@@ -178,6 +220,8 @@ enum MarkdownParser {
                 let nextTrimmed = nextLine.trimmingCharacters(in: .whitespaces)
                 if nextTrimmed.isEmpty ||
                     nextTrimmed.hasPrefix("```") ||
+                    nextTrimmed.hasPrefix("$$") ||
+                    nextTrimmed.hasPrefix("\\[") ||
                     nextTrimmed.hasPrefix(">") ||
                     isHorizontalRule(nextTrimmed) ||
                     parseHeading(nextTrimmed) != nil ||
@@ -273,6 +317,278 @@ enum MarkdownParser {
     }
 }
 
+// MARK: - Native LaTeX Math Renderer (Zero WebView)
+
+enum MathFormatter {
+    private static let symbolMap: [(String, String)] = [
+        ("\\rightarrow", "→"), ("\\leftarrow", "←"), ("\\leftrightarrow", "↔"),
+        ("\\Rightarrow", "⇒"), ("\\Leftarrow", "⇐"), ("\\Leftrightarrow", "⇔"),
+        ("\\mapsto", "↦"), ("\\approx", "≈"), ("\\equiv", "≡"),
+        ("\\neq", "≠"), ("\\ne", "≠"), ("\\leq", "≤"), ("\\le", "≤"),
+        ("\\geq", "≥"), ("\\ge", "≥"), ("\\times", "×"), ("\\cdot", "·"),
+        ("\\div", "÷"), ("\\pm", "±"), ("\\mp", "∓"), ("\\infty", "∞"),
+        ("\\partial", "∂"), ("\\nabla", "∇"), ("\\sum", "∑"), ("\\prod", "∏"),
+        ("\\int", "∫"), ("\\oint", "∮"), ("\\forall", "∀"), ("\\exists", "∃"),
+        ("\\in", "∈"), ("\\notin", "∉"), ("\\subset", "⊂"), ("\\subseteq", "⊆"),
+        ("\\cup", "∪"), ("\\cap", "∩"), ("\\land", "∧"), ("\\lor", "∨"),
+        ("\\neg", "¬"), ("\\degree", "°"), ("\\circ", "∘"), ("\\ldots", "…"),
+        ("\\cdots", "⋯"), ("\\alpha", "α"), ("\\beta", "β"), ("\\gamma", "γ"),
+        ("\\delta", "δ"), ("\\epsilon", "ε"), ("\\varepsilon", "ε"), ("\\zeta", "ζ"),
+        ("\\eta", "η"), ("\\theta", "θ"), ("\\iota", "ι"), ("\\kappa", "κ"),
+        ("\\lambda", "λ"), ("\\mu", "μ"), ("\\nu", "ν"), ("\\xi", "ξ"),
+        ("\\pi", "π"), ("\\rho", "ρ"), ("\\sigma", "σ"), ("\\tau", "τ"),
+        ("\\upsilon", "υ"), ("\\phi", "φ"), ("\\varphi", "φ"), ("\\chi", "χ"),
+        ("\\psi", "ψ"), ("\\omega", "ω"), ("\\Gamma", "Γ"), ("\\Delta", "Δ"),
+        ("\\Theta", "Θ"), ("\\Lambda", "Λ"), ("\\Xi", "Ξ"), ("\\Pi", "Π"),
+        ("\\Sigma", "Σ"), ("\\Phi", "Φ"), ("\\Psi", "Ψ"), ("\\Omega", "Ω"),
+        ("\\quad", "  "), ("\\qquad", "    "), ("\\,", " "), ("\\;", " "), ("\\!", ""),
+        ("\\left", ""), ("\\right", "")
+    ]
+
+    private static let superscriptChars: [Character: Character] = [
+        "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
+        "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
+        "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾",
+        "n": "ⁿ", "i": "ⁱ", "x": "ˣ", "y": "ʸ"
+    ]
+
+    private static let subscriptChars: [Character: Character] = [
+        "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
+        "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
+        "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
+        "a": "ₐ", "e": "ₑ", "i": "ᵢ", "j": "ⱼ", "k": "ₖ",
+        "n": "ₙ", "m": "ₘ", "x": "ₓ"
+    ]
+
+    /// Replaces `$...$` and `\(...\)` inline math outside backtick code spans with clean Unicode math.
+    static func formatInlineMath(in text: String) -> String {
+        guard text.contains("$") || text.contains("\\(") else { return text }
+        let chars = Array(text)
+        var out = ""
+        var i = 0
+        var inInlineCode = false
+
+        while i < chars.count {
+            if chars[i] == "`" {
+                inInlineCode.toggle()
+                out.append(chars[i])
+                i += 1
+                continue
+            }
+
+            if !inInlineCode {
+                // \( ... \)
+                if i + 1 < chars.count && chars[i] == "\\" && chars[i + 1] == "(" {
+                    if let end = findClosing(chars, from: i + 2, token: ["\\", ")"]) {
+                        let inner = String(chars[(i + 2)..<end])
+                        out.append(latexToReadable(inner))
+                        i = end + 2
+                        continue
+                    }
+                }
+
+                // $$ ... $$ inline
+                if i + 1 < chars.count && chars[i] == "$" && chars[i + 1] == "$" {
+                    if let end = findClosing(chars, from: i + 2, token: ["$", "$"]) {
+                        let inner = String(chars[(i + 2)..<end])
+                        out.append(latexToReadable(inner))
+                        i = end + 2
+                        continue
+                    }
+                }
+
+                // $ ... $
+                if chars[i] == "$" {
+                    if let end = findNextUnescapedDollar(chars, from: i + 1) {
+                        let inner = String(chars[(i + 1)..<end])
+                        if looksLikeMath(inner) {
+                            out.append(latexToReadable(inner))
+                            i = end + 1
+                            continue
+                        }
+                    }
+                }
+            }
+
+            out.append(chars[i])
+            i += 1
+        }
+        return out
+    }
+
+    static func latexToReadable(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Replace \text{...} / \mathrm{...} / \mathbf{...}
+        for cmd in ["\\text", "\\mathrm", "\\mathbf", "\\mathit", "\\operatorname"] {
+            s = replaceSingleArgCommand(s, command: cmd) { $0 }
+        }
+
+        // Replace \sqrt{...}
+        s = replaceSingleArgCommand(s, command: "\\sqrt") { inner in
+            let trimmed = inner.trimmingCharacters(in: .whitespaces)
+            let isSimple = trimmed.allSatisfy { $0.isLetter || $0.isNumber }
+            return isSimple ? "√\(trimmed)" : "√(\(trimmed))"
+        }
+
+        // Replace \frac{a}{b}
+        s = replaceFrac(s)
+
+        // Symbols & Greek letters (longest command first so \neq beats \ne, \subseteq beats \subset)
+        for (cmd, uni) in symbolMap.sorted(by: { $0.0.count > $1.0.count }) {
+            s = s.replacingOccurrences(of: cmd, with: uni)
+        }
+
+        // Superscripts & subscripts (^{10}, ^2, _{i})
+        s = applyScripts(s, trigger: "^", map: superscriptChars, fallbackPrefix: "^")
+        s = applyScripts(s, trigger: "_", map: subscriptChars, fallbackPrefix: "_")
+
+        // Clean leftover braces & excessive spaces
+        s = s.replacingOccurrences(of: "{", with: "")
+            .replacingOccurrences(of: "}", with: "")
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Splits a top-level `\frac{num}{den}` if the entire expression is a single fraction (for stacked display).
+    static func extractTopLevelFraction(_ raw: String) -> (numerator: String, denominator: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("\\frac") else { return nil }
+        let chars = Array(trimmed)
+        var idx = "\\frac".count
+        while idx < chars.count && chars[idx].isWhitespace { idx += 1 }
+        guard let (num, nextIdx) = readBraceGroup(chars, at: idx) else { return nil }
+        var idx2 = nextIdx
+        while idx2 < chars.count && chars[idx2].isWhitespace { idx2 += 1 }
+        guard let (den, endIdx) = readBraceGroup(chars, at: idx2), endIdx == chars.count else { return nil }
+        return (latexToReadable(num), latexToReadable(den))
+    }
+
+    private static func looksLikeMath(_ inner: String) -> Bool {
+        let t = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return false }
+        // Guard against currency ranges like "$50 and $100"
+        if let first = t.first, first.isNumber,
+           !t.contains("\\"), !t.contains("^"), !t.contains("_"), !t.contains("=") {
+            if t.rangeOfCharacter(from: .letters) != nil {
+                return false
+            }
+        }
+        return t.contains("\\") || t.contains("^") || t.contains("_") ||
+               t.contains("{") || t.contains("=") || t.contains("+") ||
+               t.contains("*") || t.contains("/") || t.count <= 12
+    }
+
+    private static func findClosing(_ chars: [Character], from start: Int, token: [Character]) -> Int? {
+        var i = start
+        while i + token.count <= chars.count {
+            if Array(chars[i..<(i + token.count)]) == token {
+                return i
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func findNextUnescapedDollar(_ chars: [Character], from start: Int) -> Int? {
+        var i = start
+        while i < chars.count {
+            if chars[i] == "$" && (i == 0 || chars[i - 1] != "\\") {
+                return i
+            }
+            if chars[i] == "\n" { return nil }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func readBraceGroup(_ chars: [Character], at start: Int) -> (String, Int)? {
+        guard start < chars.count, chars[start] == "{" else { return nil }
+        var depth = 0
+        var i = start
+        var body = ""
+        while i < chars.count {
+            let c = chars[i]
+            if c == "{" {
+                if depth > 0 { body.append(c) }
+                depth += 1
+            } else if c == "}" {
+                depth -= 1
+                if depth == 0 {
+                    return (body, i + 1)
+                }
+                body.append(c)
+            } else {
+                body.append(c)
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func replaceSingleArgCommand(_ input: String, command: String, transform: (String) -> String) -> String {
+        var s = input
+        while let range = s.range(of: command) {
+            let afterIdx = s.distance(from: s.startIndex, to: range.upperBound)
+            let chars = Array(s)
+            var idx = afterIdx
+            while idx < chars.count && chars[idx].isWhitespace { idx += 1 }
+            guard let (arg, endIdx) = readBraceGroup(chars, at: idx) else { break }
+            let prefix = String(chars[..<s.distance(from: s.startIndex, to: range.lowerBound)])
+            let suffix = String(chars[endIdx...])
+            s = prefix + transform(arg) + suffix
+        }
+        return s
+    }
+
+    private static func replaceFrac(_ input: String) -> String {
+        var s = input
+        while let range = s.range(of: "\\frac") {
+            let chars = Array(s)
+            var idx = s.distance(from: s.startIndex, to: range.upperBound)
+            while idx < chars.count && chars[idx].isWhitespace { idx += 1 }
+            guard let (num, nextIdx) = readBraceGroup(chars, at: idx) else { break }
+            var idx2 = nextIdx
+            while idx2 < chars.count && chars[idx2].isWhitespace { idx2 += 1 }
+            guard let (den, endIdx) = readBraceGroup(chars, at: idx2) else { break }
+            let n = num.contains(" ") ? "(\(num))" : num
+            let d = den.contains(" ") ? "(\(den))" : den
+            let prefix = String(chars[..<s.distance(from: s.startIndex, to: range.lowerBound)])
+            let suffix = String(chars[endIdx...])
+            s = prefix + "\(n)/\(d)" + suffix
+        }
+        return s
+    }
+
+    private static func applyScripts(_ input: String, trigger: Character, map: [Character: Character], fallbackPrefix: String) -> String {
+        let chars = Array(input)
+        var out = ""
+        var i = 0
+        while i < chars.count {
+            if chars[i] == trigger && i + 1 < chars.count {
+                if chars[i + 1] == "{", let (group, endIdx) = readBraceGroup(chars, at: i + 1) {
+                    let mapped = group.compactMap { map[$0] }
+                    if mapped.count == group.count && !group.isEmpty {
+                        out.append(contentsOf: mapped)
+                    } else {
+                        out.append(fallbackPrefix)
+                        out.append(group.count > 1 ? "(\(group))" : group)
+                    }
+                    i = endIdx
+                    continue
+                } else if let mappedChar = map[chars[i + 1]] {
+                    out.append(mappedChar)
+                    i += 2
+                    continue
+                }
+            }
+            out.append(chars[i])
+            i += 1
+        }
+        return out
+    }
+}
+
 // MARK: - Block Views
 
 private struct InlineMarkdownText: View {
@@ -284,9 +600,13 @@ private struct InlineMarkdownText: View {
         self.font = font
     }
 
+    private var renderedText: String {
+        MathFormatter.formatInlineMath(in: text)
+    }
+
     var body: some View {
         if let attr = try? AttributedString(
-            markdown: text,
+            markdown: renderedText,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
@@ -297,12 +617,45 @@ private struct InlineMarkdownText: View {
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            Text(text)
+            Text(renderedText)
                 .font(font)
                 .textSelection(.enabled)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+private struct MathBlockView: View {
+    let latex: String
+
+    var body: some View {
+        Group {
+            if let frac = MathFormatter.extractTopLevelFraction(latex) {
+                VStack(spacing: 3) {
+                    Text(frac.numerator)
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.65))
+                        .frame(height: 1)
+                        .frame(maxWidth: 260)
+                    Text(frac.denominator)
+                }
+                .font(.system(size: 15, design: .serif))
+            } else {
+                Text(MathFormatter.latexToReadable(latex))
+                    .font(.system(size: 15, design: .serif))
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(0.045))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
     }
 }
 
