@@ -8,6 +8,7 @@ final class ChatStore: ObservableObject {
     @Published var selectedThreadID: UUID?
     @Published var availableModels: [OllamaTagModel] = []
     @Published var runningModels: [OllamaRunningModel] = []
+    @Published var ollamaServerOnline: Bool = false
     @Published var mlxServerModels: [String] = []
     @Published var mlxCachedModels: [String] = []
     @Published var mlxServerOnline: Bool = false
@@ -26,6 +27,7 @@ final class ChatStore: ObservableObject {
     private let mlxClient = MLXClient()
     private var activeTask: Task<Void, Never>? = nil
     private var managedMLXProcess: Process? = nil
+    private var managedOllamaProcess: Process? = nil
 
     private let maxToolRounds = 5
     private let appSupportDir: URL
@@ -90,6 +92,10 @@ final class ChatStore: ObservableObject {
             }
             return mlxCachedModels.first ?? ""
         }
+    }
+
+    var isActiveServerOnline: Bool {
+        settings.backend == .ollama ? ollamaServerOnline : mlxServerOnline
     }
 
     var activeRunningModel: OllamaRunningModel? {
@@ -248,14 +254,16 @@ final class ChatStore: ObservableObject {
 
                 availableModels = tags
                 runningModels = ps
+                ollamaServerOnline = true
                 connectionError = nil
 
                 if let idx = currentThreadIndex, threads[idx].model.isEmpty, let first = tags.first {
                     threads[idx].model = first.name
                 }
             } catch {
-                connectionError = error.localizedDescription
+                ollamaServerOnline = false
                 runningModels = []
+                connectionError = nil
             }
 
         case .mlx:
@@ -272,7 +280,7 @@ final class ChatStore: ObservableObject {
             } catch {
                 mlxServerOnline = false
                 mlxServerModels = []
-                connectionError = error.localizedDescription
+                connectionError = nil
             }
         }
     }
@@ -281,10 +289,113 @@ final class ChatStore: ObservableObject {
         guard settings.backend == .ollama else { return }
         do {
             runningModels = try await ollamaClient.fetchRunning(host: settings.host)
-            connectionError = nil
+            ollamaServerOnline = true
         } catch {
             // Silent background refresh
         }
+    }
+
+    func toggleActiveServer() async {
+        switch settings.backend {
+        case .ollama:
+            if ollamaServerOnline {
+                await stopOllamaServer()
+            } else {
+                await startOllamaServer()
+            }
+        case .mlx:
+            if mlxServerOnline {
+                await stopLocalMLXServer()
+            } else {
+                await startLocalMLXServer()
+            }
+        }
+    }
+
+    func startOllamaServer() async {
+        statusNotice = "Starting Ollama server..."
+        connectionError = nil
+
+        let fm = FileManager.default
+        let ollamaBins = ["/usr/local/bin/ollama", "/opt/homebrew/bin/ollama"]
+        if let bin = ollamaBins.first(where: { fm.isExecutableFile(atPath: $0) }) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = ["serve"]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            if (try? proc.run()) != nil {
+                managedOllamaProcess = proc
+            }
+        } else if fm.fileExists(atPath: "/Applications/Ollama.app") {
+            NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Ollama.app"))
+        } else {
+            connectionError = "Ollama binary or Ollama.app was not found."
+            statusNotice = nil
+            return
+        }
+
+        for _ in 0..<12 {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if (try? await ollamaClient.fetchTags(host: settings.host)) != nil {
+                await refreshServerState()
+                statusNotice = "Ollama server online"
+                return
+            }
+        }
+        await refreshServerState()
+        if !ollamaServerOnline {
+            connectionError = "Could not start Ollama server automatically. Try opening Ollama.app or running `ollama serve`."
+            statusNotice = nil
+        }
+    }
+
+    func stopOllamaServer() async {
+        stopGeneration()
+        if let proc = managedOllamaProcess, proc.isRunning {
+            proc.terminate()
+        }
+        managedOllamaProcess = nil
+
+        // Stop both Ollama.app and headless `ollama serve` cleanly
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.electron.ollama") {
+            app.terminate()
+        }
+        let killer = Process()
+        killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        killer.arguments = ["-x", "ollama"]
+        killer.standardOutput = FileHandle.nullDevice
+        killer.standardError = FileHandle.nullDevice
+        try? killer.run()
+        killer.waitUntilExit()
+
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        ollamaServerOnline = false
+        runningModels = []
+        connectionError = nil
+        statusNotice = "Ollama server stopped"
+    }
+
+    func stopLocalMLXServer() async {
+        stopGeneration()
+        if let proc = managedMLXProcess, proc.isRunning {
+            proc.terminate()
+        }
+        managedMLXProcess = nil
+
+        let killer = Process()
+        killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        killer.arguments = ["-f", "mlx_lm.*server"]
+        killer.standardOutput = FileHandle.nullDevice
+        killer.standardError = FileHandle.nullDevice
+        try? killer.run()
+        killer.waitUntilExit()
+
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        mlxServerOnline = false
+        mlxServerModels = []
+        connectionError = nil
+        statusNotice = "MLX server stopped"
     }
 
     func startLocalMLXServer() async {
@@ -484,6 +595,10 @@ final class ChatStore: ObservableObject {
             proc.terminate()
         }
         managedMLXProcess = nil
+        if let proc = managedOllamaProcess, proc.isRunning {
+            proc.terminate()
+        }
+        managedOllamaProcess = nil
     }
 
     private func startAssistantStream(threadID: UUID, model: String, round: Int) {

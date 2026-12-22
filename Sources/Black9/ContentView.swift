@@ -124,32 +124,24 @@ struct ContentView: View {
 
             Divider()
 
-            List(selection: $store.selectedThreadID) {
-                ForEach(filteredThreads) { thread in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(thread.title)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .lineLimit(1)
-                        Text(thread.model.isEmpty ? "No model" : thread.model)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .padding(.vertical, 3)
-                    .tag(thread.id)
-                    .contextMenu {
-                        Button("Rename...") {
-                            renameText = thread.title
-                            renamingThreadID = thread.id
-                        }
-                        Divider()
-                        Button("Delete Chat", role: .destructive) {
-                            store.deleteThread(thread.id)
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(filteredThreads) { thread in
+                        SidebarThreadRow(
+                            thread: thread,
+                            isSelected: store.selectedThreadID == thread.id,
+                            onSelect: { store.selectedThreadID = thread.id },
+                            onRename: {
+                                renameText = thread.title
+                                renamingThreadID = thread.id
+                            },
+                            onDelete: { store.deleteThread(thread.id) }
+                        )
                     }
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 8)
             }
-            .listStyle(.sidebar)
 
             Divider()
 
@@ -228,32 +220,32 @@ struct ContentView: View {
             .disabled(store.isRefreshingServer)
             .help("Refresh backend status & models")
 
-            if store.settings.backend == .mlx && !store.mlxServerOnline {
-                Button {
-                    Task { await store.startLocalMLXServer() }
-                } label: {
-                    Label("Start MLX", systemImage: "play.fill")
-                }
-                .help("Start local mlx_lm.server")
+            Button {
+                Task { await store.toggleActiveServer() }
+            } label: {
+                Label(
+                    store.isActiveServerOnline ? "Stop" : "Start",
+                    systemImage: store.isActiveServerOnline ? "power.circle.fill" : "power.circle"
+                )
             }
+            .tint(store.isActiveServerOnline ? .green : .secondary)
+            .help(store.isActiveServerOnline
+                  ? "Turn off \(store.settings.backend.label) server"
+                  : "Turn on \(store.settings.backend.label) server")
         }
     }
 
     @ViewBuilder
     private var statusPill: some View {
         Button {
-            if store.settings.backend == .mlx && !store.mlxServerOnline {
-                Task { await store.startLocalMLXServer() }
-            } else {
-                showStatusPopover.toggle()
-            }
+            showStatusPopover.toggle()
         } label: {
             if store.settings.backend == .mlx {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(store.mlxServerOnline ? Color.green : Color.red)
+                        .fill(store.mlxServerOnline ? Color.green : Color.secondary.opacity(0.6))
                         .frame(width: 7, height: 7)
-                    Text(store.mlxServerOnline ? "MLX · Metal" : "MLX Offline")
+                    Text(store.mlxServerOnline ? "MLX · Metal" : "MLX · Off")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                 }
                 .padding(.horizontal, 9)
@@ -275,9 +267,9 @@ struct ContentView: View {
             } else {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(store.connectionError == nil ? Color.secondary.opacity(0.6) : Color.red)
+                        .fill(store.ollamaServerOnline ? Color.green.opacity(0.8) : Color.secondary.opacity(0.6))
                         .frame(width: 7, height: 7)
-                    Text(store.connectionError == nil ? "Standby" : "Offline")
+                    Text(store.ollamaServerOnline ? "Ollama · Ready" : "Ollama · Off")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                 }
                 .padding(.horizontal, 9)
@@ -290,50 +282,81 @@ struct ContentView: View {
         .popover(isPresented: $showStatusPopover) {
             statusPopoverView
         }
-        .help("Model residency & quick memory actions")
+        .help("Server power & memory controls")
     }
 
     private var statusPopoverView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(store.settings.backend == .ollama ? "Ollama Memory Controls" : "Apple MLX Runtime")
-                .font(.subheadline.weight(.semibold))
+            HStack {
+                Text(store.settings.backend == .ollama ? "Ollama Server" : "Apple MLX Server")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(store.isActiveServerOnline ? "Running" : "Off")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(store.isActiveServerOnline ? .green : .secondary)
+            }
 
             if store.settings.backend == .ollama {
-                if let rm = store.activeRunningModel {
+                if !store.ollamaServerOnline {
+                    Text("Ollama server is currently stopped.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if let rm = store.activeRunningModel {
                     Text(String(format: "Loaded: %.2f / %.2f GB (%d%% GPU)", rm.vramGB, rm.totalGB, rm.gpuPercent))
                         .font(.caption)
                         .foregroundStyle(rm.isFullyInVRAM ? .green : .orange)
                 } else {
-                    Text("Model is not loaded in memory yet.")
+                    Text("Server is running (model loads on first prompt).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 HStack(spacing: 8) {
-                    Button {
+                    Button(store.ollamaServerOnline ? "Turn Off" : "Turn On") {
                         showStatusPopover = false
-                        Task { await store.warmupSelectedModel() }
-                    } label: {
-                        Label("Pre-warm", systemImage: "flame")
+                        Task { await store.toggleActiveServer() }
                     }
-                    .disabled(store.activeModelName.isEmpty)
+                    .buttonStyle(.borderedProminent)
+                    .tint(store.ollamaServerOnline ? .red : .accentColor)
 
-                    Button {
-                        showStatusPopover = false
-                        Task { await store.unloadSelectedModel() }
-                    } label: {
-                        Label("Unload VRAM", systemImage: "eject")
+                    if store.ollamaServerOnline {
+                        Button {
+                            showStatusPopover = false
+                            Task { await store.warmupSelectedModel() }
+                        } label: {
+                            Label("Warm", systemImage: "flame")
+                        }
+                        .disabled(store.activeModelName.isEmpty)
+
+                        Button {
+                            showStatusPopover = false
+                            Task { await store.unloadSelectedModel() }
+                        } label: {
+                            Label("Unload", systemImage: "eject")
+                        }
+                        .disabled(store.activeModelName.isEmpty)
                     }
-                    .disabled(store.activeModelName.isEmpty)
                 }
                 .controlSize(.small)
             } else {
-                Text(store.mlxServerOnline ? "mlx_lm.server is running on \(store.settings.mlxHost)" : "MLX server is offline.")
+                Text(store.mlxServerOnline ? "mlx_lm.server is running on \(store.settings.mlxHost)" : "MLX server is currently stopped.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Button(store.mlxServerOnline ? "Restart MLX Server" : "Start MLX Server") {
-                    showStatusPopover = false
-                    Task { await store.restartLocalMLXServer() }
+
+                HStack(spacing: 8) {
+                    Button(store.mlxServerOnline ? "Turn Off" : "Turn On") {
+                        showStatusPopover = false
+                        Task { await store.toggleActiveServer() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(store.mlxServerOnline ? .red : .accentColor)
+
+                    if store.mlxServerOnline {
+                        Button("Restart") {
+                            showStatusPopover = false
+                            Task { await store.restartLocalMLXServer() }
+                        }
+                    }
                 }
                 .controlSize(.small)
             }
@@ -347,7 +370,7 @@ struct ContentView: View {
             .font(.caption)
         }
         .padding(12)
-        .frame(width: 260)
+        .frame(width: 280)
     }
 
     // MARK: - Main Chat Column
@@ -361,6 +384,8 @@ struct ContentView: View {
                 bannerBar(text: error, isError: true)
             } else if let notice = store.statusNotice {
                 bannerBar(text: notice, isError: false)
+            } else if !store.isActiveServerOnline {
+                offlineServerBar
             }
 
             if showSystemPrompt, let thread = store.currentThread {
@@ -517,6 +542,25 @@ struct ContentView: View {
         .frame(width: 265)
     }
 
+    private var offlineServerBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "power.circle")
+                .foregroundStyle(.secondary)
+            Text("\(store.settings.backend.label) server is off.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Turn On \(store.settings.backend.label)") {
+                Task { await store.toggleActiveServer() }
+            }
+            .controlSize(.small)
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.04))
+    }
+
     private func bannerBar(text: String, isError: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
@@ -569,7 +613,9 @@ struct ContentView: View {
     private var messageFeed: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                // Non-lazy VStack prevents SwiftUI offscreen height underestimation
+                // when switching between existing chats.
+                VStack(alignment: .leading, spacing: 14) {
                     let allMessages = store.currentThread?.messages ?? []
                     let visibleMessages = allMessages.filter { $0.role != .tool }
                     if visibleMessages.isEmpty {
@@ -599,13 +645,17 @@ struct ContentView: View {
                 }
                 .padding(16)
             }
+            .id(store.selectedThreadID)
+            .defaultScrollAnchor(.bottom)
             .onChange(of: store.currentThread?.messages.last?.content) { _, _ in
                 if store.isGenerating {
                     proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                 }
             }
             .onChange(of: store.currentThread?.messages.count) { _, _ in
-                proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                if store.isGenerating {
+                    proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                }
             }
         }
     }
@@ -821,6 +871,55 @@ struct ContentView: View {
     }
 }
 
+private struct SidebarThreadRow: View {
+    let thread: ChatThread
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onRename: () -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(thread.title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(isSelected ? Color.white : Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(thread.model.isEmpty ? "No model" : thread.model)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(
+                        isSelected
+                        ? Color.accentColor
+                        : (isHovering ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .contextMenu {
+            Button("Rename...", action: onRename)
+            Divider()
+            Button("Delete Chat", role: .destructive, action: onDelete)
+        }
+    }
+}
+
 // MARK: - Message Bubble & Tool Cards
 
 private struct MessageBubbleView: View {
@@ -968,7 +1067,7 @@ private struct ToolCallCardView: View {
                     statusIcon
                     Text(record.name)
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    Text(record.argumentsJSON)
+                    Text(record.argumentsJSON.replacingOccurrences(of: "\\/", with: "/"))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
