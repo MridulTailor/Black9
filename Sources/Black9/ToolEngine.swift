@@ -8,6 +8,8 @@ struct BuiltinToolSpec: Identifiable {
     let icon: String
     let requiresWorkspace: Bool
     let openAIChema: [String: Any]
+
+    var isBrowserTool: Bool { id.hasPrefix("browser_") }
 }
 
 /// Free, open-source, zero-API-key local & web tools with strict SSRF, path-traversal, and size guards.
@@ -176,6 +178,130 @@ enum ToolEngine {
                     ]
                 ]
             ]
+        ),
+        BuiltinToolSpec(
+            id: "browser_open",
+            title: "Browser: Open URL",
+            subtitle: "Render JS webpage in isolated WebKit (SSRF-guarded)",
+            icon: "safari",
+            requiresWorkspace: false,
+            openAIChema: [
+                "type": "function",
+                "function": [
+                    "name": "browser_open",
+                    "description": "Open a public http/https webpage in an isolated sandboxed browser, wait for JS rendering, and return numbered interactive element refs ([e1], [e2], ...) plus visible text.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "url": [
+                                "type": "string",
+                                "description": "Public http:// or https:// URL to open"
+                            ]
+                        ],
+                        "required": ["url"]
+                    ]
+                ]
+            ]
+        ),
+        BuiltinToolSpec(
+            id: "browser_snapshot",
+            title: "Browser: Inspect Page",
+            subtitle: "Read current DOM refs & visible text",
+            icon: "list.bullet.rectangle",
+            requiresWorkspace: false,
+            openAIChema: [
+                "type": "function",
+                "function": [
+                    "name": "browser_snapshot",
+                    "description": "Re-read the current sandboxed browser page's numbered interactive elements ([e1], ...) and visible text.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [:],
+                        "required": []
+                    ]
+                ]
+            ]
+        ),
+        BuiltinToolSpec(
+            id: "browser_click",
+            title: "Browser: Click Element",
+            subtitle: "Click a numbered [eN] button or link",
+            icon: "cursorarrow.click",
+            requiresWorkspace: false,
+            openAIChema: [
+                "type": "function",
+                "function": [
+                    "name": "browser_click",
+                    "description": "Click an interactive element on the current browser page using its exact ref ID from browser_snapshot (e.g. 'e3').",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "ref": [
+                                "type": "string",
+                                "description": "Exact element ref ID such as 'e1' or 'e12'"
+                            ]
+                        ],
+                        "required": ["ref"]
+                    ]
+                ]
+            ]
+        ),
+        BuiltinToolSpec(
+            id: "browser_type",
+            title: "Browser: Type Text",
+            subtitle: "Fill a numbered [eN] input or search field",
+            icon: "keyboard",
+            requiresWorkspace: false,
+            openAIChema: [
+                "type": "function",
+                "function": [
+                    "name": "browser_type",
+                    "description": "Type text into an input or textarea element identified by its exact ref ID from browser_snapshot (e.g. 'e2').",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "ref": [
+                                "type": "string",
+                                "description": "Exact input element ref ID such as 'e2'"
+                            ],
+                            "text": [
+                                "type": "string",
+                                "description": "Text to enter into the field"
+                            ],
+                            "submit": [
+                                "type": "boolean",
+                                "description": "If true, submit/press Enter after typing"
+                            ]
+                        ],
+                        "required": ["ref", "text"]
+                    ]
+                ]
+            ]
+        ),
+        BuiltinToolSpec(
+            id: "browser_scroll",
+            title: "Browser: Scroll Page",
+            subtitle: "Scroll up, down, top, or bottom",
+            icon: "arrow.up.and.down",
+            requiresWorkspace: false,
+            openAIChema: [
+                "type": "function",
+                "function": [
+                    "name": "browser_scroll",
+                    "description": "Scroll the current sandboxed browser page and return an updated snapshot.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "direction": [
+                                "type": "string",
+                                "enum": ["down", "up", "top", "bottom"],
+                                "description": "Scroll direction"
+                            ]
+                        ],
+                        "required": ["direction"]
+                    ]
+                ]
+            ]
         )
     ]
 
@@ -185,6 +311,7 @@ enum ToolEngine {
         return allTools.compactMap { spec in
             guard settings.enabledToolIDs.contains(spec.id) else { return nil }
             if spec.requiresWorkspace && !hasWorkspace { return nil }
+            if spec.isBrowserTool && !settings.browserToolsEnabled { return nil }
             return spec.openAIChema
         }
     }
@@ -227,6 +354,27 @@ enum ToolEngine {
         case "read_workspace_file":
             let path = (args["path"] as? String) ?? ""
             return runReadWorkspaceFile(rootPath: settings.workspaceFolderPath, relativePath: path)
+
+        case "browser_open":
+            let url = (args["url"] as? String) ?? ""
+            return await BrowserEngine.shared.open(url: url)
+
+        case "browser_snapshot":
+            return await BrowserEngine.shared.takeSnapshot()
+
+        case "browser_click":
+            let ref = (args["ref"] as? String) ?? ""
+            return await BrowserEngine.shared.click(ref: ref)
+
+        case "browser_type":
+            let ref = (args["ref"] as? String) ?? ""
+            let text = (args["text"] as? String) ?? ""
+            let submit = (args["submit"] as? Bool) ?? false
+            return await BrowserEngine.shared.type(ref: ref, text: text, submit: submit)
+
+        case "browser_scroll":
+            let dir = (args["direction"] as? String) ?? "down"
+            return await BrowserEngine.shared.scroll(direction: dir)
 
         default:
             return "Error: Unknown tool '\(name)'."

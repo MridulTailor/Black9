@@ -16,6 +16,7 @@ struct VerifyCore {
         testSyntaxHighlighting()
         try testPrefixCacheStabilityAndBatchOption()
         testPromptCompactor()
+        testBrowserSecurityValidators()
         print("ALL CORE CHECKS PASSED")
     }
 
@@ -242,11 +243,14 @@ struct VerifyCore {
         s.toolsEnabled = false
         assert(ToolEngine.activeToolSchemas(settings: s).isEmpty)
         s.toolsEnabled = true
+        assert(ToolEngine.activeToolCount(settings: s) == 10)
+        s.browserToolsEnabled = false
         assert(ToolEngine.activeToolCount(settings: s) == 5)
+        s.browserToolsEnabled = true
         s.workspaceFolderPath = tmpRoot
         s.enabledToolIDs.insert("list_workspace_files")
         s.enabledToolIDs.insert("read_workspace_file")
-        assert(ToolEngine.activeToolCount(settings: s) == 7)
+        assert(ToolEngine.activeToolCount(settings: s) == 12)
 
         let ollama = OllamaClient()
         let (oData, _) = try ollama.buildChatPayload(
@@ -256,7 +260,7 @@ struct VerifyCore {
             settings: s
         )
         let oObj = try JSONSerialization.jsonObject(with: oData) as! [String: Any]
-        assert((oObj["tools"] as? [[String: Any]])?.count == 7)
+        assert((oObj["tools"] as? [[String: Any]])?.count == 12)
     }
 
     static func testMathRendering() {
@@ -380,5 +384,22 @@ struct VerifyCore {
 
         let composed = PromptCompactor.composePrompt(pastedText: doc, userQuestion: "Explain error 525", mode: .smartExtract)
         assert(composed.hasPrefix("Explain error 525\n\n<pasted_context>"))
+    }
+
+    static func testBrowserSecurityValidators() {
+        assert(BrowserEngine.validatePublicURL("file:///etc/passwd") == nil)
+        assert(BrowserEngine.validatePublicURL("javascript:alert(1)") == nil)
+        assert(BrowserEngine.validatePublicURL("http://localhost:8080") == nil)
+        assert(BrowserEngine.validatePublicURL("http://127.0.0.1:11434/api/tags") == nil)
+        assert(BrowserEngine.validatePublicURL("http://169.254.169.254/latest/meta-data") == nil)
+        assert(BrowserEngine.validatePublicURL("http://192.168.1.1") == nil)
+        assert(BrowserEngine.validatePublicURL("https://am-dl.pages.dev/") != nil)
+
+        assert(BrowserEngine.isValidRef("e1"))
+        assert(BrowserEngine.isValidRef("e42"))
+        assert(!BrowserEngine.isValidRef("e0"))
+        assert(!BrowserEngine.isValidRef("e1000"))
+        assert(!BrowserEngine.isValidRef("e1\"];alert(1)//"))
+        assert(!BrowserEngine.isValidRef("button"))
     }
 }

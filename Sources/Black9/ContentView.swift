@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var draftPrompt: String = ""
     @State private var searchQuery: String = ""
     @State private var showInspector: Bool = false
+    @State private var inspectorTab: InspectorTab = .controls
     @State private var showSystemPrompt: Bool = false
     @State private var showHardwareGuide: Bool = false
     @State private var showCommandPalette: Bool = false
@@ -133,7 +134,7 @@ struct ContentView: View {
                     mainChatColumn
                     if showInspector {
                         Divider()
-                        InspectorView(store: store, draftPrompt: draftPrompt)
+                        InspectorView(store: store, draftPrompt: draftPrompt, selectedTab: $inspectorTab)
                     }
                 }
             }
@@ -195,6 +196,20 @@ struct ContentView: View {
                         Label("Theme: \(store.settings.theme.label)", systemImage: store.settings.theme.icon)
                     }
                     .help("Switch appearance (System / White / Black)")
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            if showInspector && inspectorTab == .browser {
+                                showInspector = false
+                            } else {
+                                inspectorTab = .browser
+                                showInspector = true
+                            }
+                        }
+                    } label: {
+                        Label("Browser", systemImage: "safari")
+                    }
+                    .help("Toggle Live Sandboxed Browser Pane")
 
                     Button {
                         toggleFocusMode()

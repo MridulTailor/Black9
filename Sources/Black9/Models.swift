@@ -156,8 +156,12 @@ struct RequestSettings: Codable, Equatable {
     var mlxPromptCacheGB: Int = 1   // --prompt-cache-bytes cap (0 = unlimited)
     /// Tool Calling (Free, Open-Source, Sandboxed)
     var toolsEnabled: Bool = false
+    var browserToolsEnabled: Bool = true
     var toolRequireApproval: Bool = false
-    var enabledToolIDs: Set<String> = ["get_current_datetime", "calculate_math", "wikipedia_search", "web_search", "fetch_webpage"]
+    var enabledToolIDs: Set<String> = [
+        "get_current_datetime", "calculate_math", "wikipedia_search", "web_search", "fetch_webpage",
+        "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_scroll"
+    ]
     var workspaceFolderPath: String = ""
     var searxngBaseURL: String = ""
     /// Optional fallback for older GGUF templates that ignore `"think": false`.
@@ -170,7 +174,7 @@ struct RequestSettings: Codable, Equatable {
         case customSampling, temperature, topP, topK, minP, repeatPenalty, repetitionContextSize
         case xtcProbability, xtcThreshold, stopSequencesText, seedText
         case mlxDraftModel, mlxNumDraftTokens, mlxKVCacheMode, mlxPrefillStepSize, mlxPromptCacheSize, mlxPromptCacheGB
-        case toolsEnabled, toolRequireApproval, enabledToolIDs, workspaceFolderPath, searxngBaseURL
+        case toolsEnabled, browserToolsEnabled, toolRequireApproval, enabledToolIDs, workspaceFolderPath, searxngBaseURL
         case legacyNoThinkPrefix, sendOnReturn
     }
 
@@ -206,8 +210,17 @@ struct RequestSettings: Codable, Equatable {
         mlxPromptCacheSize = try c.decodeIfPresent(Int.self, forKey: .mlxPromptCacheSize) ?? 10
         mlxPromptCacheGB = try c.decodeIfPresent(Int.self, forKey: .mlxPromptCacheGB) ?? 1
         toolsEnabled = try c.decodeIfPresent(Bool.self, forKey: .toolsEnabled) ?? false
+        let decodedBrowserFlag = try c.decodeIfPresent(Bool.self, forKey: .browserToolsEnabled)
+        browserToolsEnabled = decodedBrowserFlag ?? true
         toolRequireApproval = try c.decodeIfPresent(Bool.self, forKey: .toolRequireApproval) ?? false
-        enabledToolIDs = try c.decodeIfPresent(Set<String>.self, forKey: .enabledToolIDs) ?? ["get_current_datetime", "calculate_math", "wikipedia_search", "web_search", "fetch_webpage"]
+        var loadedTools = try c.decodeIfPresent(Set<String>.self, forKey: .enabledToolIDs) ?? [
+            "get_current_datetime", "calculate_math", "wikipedia_search", "web_search", "fetch_webpage",
+            "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_scroll"
+        ]
+        if decodedBrowserFlag == nil {
+            loadedTools.formUnion(["browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_scroll"])
+        }
+        enabledToolIDs = loadedTools
         workspaceFolderPath = try c.decodeIfPresent(String.self, forKey: .workspaceFolderPath) ?? ""
         searxngBaseURL = try c.decodeIfPresent(String.self, forKey: .searxngBaseURL) ?? ""
         legacyNoThinkPrefix = try c.decodeIfPresent(Bool.self, forKey: .legacyNoThinkPrefix) ?? false

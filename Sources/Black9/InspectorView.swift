@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
 
-private enum InspectorTab: String, CaseIterable, Identifiable {
+enum InspectorTab: String, CaseIterable, Identifiable {
     case controls = "Controls"
     case tools = "Tools"
+    case browser = "Browser"
     case wire = "Wire JSON"
 
     var id: String { rawValue }
@@ -12,7 +13,9 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
 struct InspectorView: View {
     @ObservedObject var store: ChatStore
     let draftPrompt: String
-    @State private var selectedTab: InspectorTab = .controls
+    @Binding var selectedTab: InspectorTab
+    @ObservedObject private var browser = BrowserEngine.shared
+    @State private var browserAddressText: String = ""
     @State private var showNextPreview = true
     @State private var copiedJSON = false
 
@@ -37,28 +40,38 @@ struct InspectorView: View {
 
             Divider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    switch selectedTab {
-                    case .controls:
-                        inspectorCard { requestTuningSection }
-                        inspectorCard { samplingSection }
-                        if store.settings.backend == .mlx {
-                            inspectorCard { mlxTuningSection }
+            if selectedTab == .browser {
+                browserSection
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        switch selectedTab {
+                        case .controls:
+                            inspectorCard { requestTuningSection }
+                            inspectorCard { samplingSection }
+                            if store.settings.backend == .mlx {
+                                inspectorCard { mlxTuningSection }
+                            }
+                        case .tools:
+                            inspectorCard { toolsSection }
+                        case .browser:
+                            EmptyView()
+                        case .wire:
+                            if let m = store.lastMetrics {
+                                inspectorCard { metricsSection(m) }
+                            }
+                            inspectorCard { wirePayloadSection }
                         }
-                    case .tools:
-                        inspectorCard { toolsSection }
-                    case .wire:
-                        if let m = store.lastMetrics {
-                            inspectorCard { metricsSection(m) }
-                        }
-                        inspectorCard { wirePayloadSection }
                     }
+                    .padding(12)
                 }
-                .padding(12)
             }
         }
-        .frame(minWidth: 315, idealWidth: 345, maxWidth: 400)
+        .frame(
+            minWidth: selectedTab == .browser ? 420 : 315,
+            idealWidth: selectedTab == .browser ? 500 : 345,
+            maxWidth: selectedTab == .browser ? 680 : 400
+        )
         .background(
             store.settings.theme == .black
             ? Color(red: 0.042, green: 0.046, blue: 0.06)
@@ -420,6 +433,17 @@ struct InspectorView: View {
             }
             .onChange(of: store.settings.toolsEnabled) { _, _ in store.saveSettings() }
 
+            Toggle(isOn: $store.settings.browserToolsEnabled) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Sandboxed Browser Control (WKWebView)")
+                        .font(.caption)
+                    Text("Ephemeral session (no Chrome/Safari cookies, SSRF-blocked, ref-based)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: store.settings.browserToolsEnabled) { _, _ in store.saveSettings() }
+
             Toggle(isOn: $store.settings.toolRequireApproval) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Ask Before Running Tools")
@@ -508,6 +532,99 @@ struct InspectorView: View {
                 }
                 .disabled(isWorkspaceMissing)
             }
+        }
+    }
+
+    // MARK: - Browser Tab (Sandboxed WKWebView)
+
+    private var browserSection: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Button {
+                    browser.goBack()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!browser.canGoBack)
+
+                Button {
+                    browser.goForward()
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!browser.canGoForward)
+
+                Button {
+                    browser.reload()
+                } label: {
+                    Image(systemName: browser.isLoading ? "xmark" : "arrow.clockwise")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+
+                TextField("https://...", text: $browserAddressText)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .onSubmit {
+                        let target = browserAddressText
+                        Task { _ = await browser.open(url: target) }
+                    }
+
+                Button {
+                    browser.resetSession()
+                    browserAddressText = ""
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Clear ephemeral browser session & storage")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .onAppear {
+                if !browser.currentURL.isEmpty {
+                    browserAddressText = browser.currentURL
+                }
+            }
+            .onChange(of: browser.currentURL) { _, newURL in
+                browserAddressText = newURL
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.green)
+                Text("Non-Persistent WebKit Sandbox · SSRF & File Schemes Blocked")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if browser.isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
+
+            if let err = browser.lastError {
+                Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.red.opacity(0.08))
+            }
+
+            Divider()
+
+            BrowserWebViewContainer(webView: browser.webView)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

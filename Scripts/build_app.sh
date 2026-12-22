@@ -28,6 +28,7 @@ swiftc \
   -framework AppKit \
   -framework SwiftUI \
   -framework Foundation \
+  -framework WebKit \
   "$ROOT_DIR"/Sources/Black9/*.swift \
   -o "$MACOS_DIR/Black9"
 
