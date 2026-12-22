@@ -129,7 +129,7 @@ final class OllamaClient: Sendable {
         }
 
         let validHistory = history.filter { !$0.isError }
-        for (index, msg) in validHistory.enumerated() {
+        for msg in validHistory {
             if msg.role == .tool {
                 wireMessages.append([
                     "role": "tool",
@@ -158,8 +158,9 @@ final class OllamaClient: Sendable {
             }
 
             var content = msg.content
-            let isLastUser = (index == validHistory.count - 1) && (msg.role == .user)
-            if isLastUser && settings.legacyNoThinkPrefix && settings.thinkMode == .off {
+            // Apply uniformly to every user message (not just the last) so Turn 2 never mutates
+            // Turn 1's tokens and bust the KV prefix cache.
+            if msg.role == .user && settings.legacyNoThinkPrefix && settings.thinkMode == .off {
                 if !content.hasPrefix("/no_think") {
                     content = "/no_think\n" + content
                 }
@@ -194,6 +195,9 @@ final class OllamaClient: Sendable {
         var options: [String: Any] = [:]
         if settings.numCtx > 0 {
             options["num_ctx"] = settings.numCtx
+        }
+        if settings.numBatch > 0 {
+            options["num_batch"] = settings.numBatch
         }
         if settings.numPredict > 0 {
             options["num_predict"] = settings.numPredict

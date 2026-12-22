@@ -180,6 +180,23 @@ struct InspectorView: View {
                 .onChange(of: store.settings.numPredict) { _, _ in store.saveSettings() }
             }
 
+            if store.settings.backend == .ollama {
+                HStack {
+                    Text("Prompt Batch")
+                        .font(.caption)
+                    Spacer()
+                    Picker("", selection: $store.settings.numBatch) {
+                        Text("Auto (512)").tag(0)
+                        Text("1024").tag(1024)
+                        Text("2048 (Fast)").tag(2048)
+                        Text("4096 (Max)").tag(4096)
+                    }
+                    .labelsHidden()
+                    .frame(width: 115)
+                    .onChange(of: store.settings.numBatch) { _, _ in store.saveSettings() }
+                }
+            }
+
             Toggle(isOn: $store.settings.legacyNoThinkPrefix) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Legacy `/no_think` prefix")
@@ -345,6 +362,7 @@ struct InspectorView: View {
                     Text("1024").tag(1024)
                     Text("2048").tag(2048)
                     Text("4096").tag(4096)
+                    Text("8192").tag(8192)
                 }
                 .labelsHidden()
                 .frame(width: 110)
@@ -356,6 +374,20 @@ struct InspectorView: View {
                 Spacer()
                 Stepper("", value: $store.settings.mlxPromptCacheSize, in: 1...20, step: 1)
                     .labelsHidden()
+            }
+
+            HStack {
+                Text("KV Cache Budget")
+                    .font(.caption)
+                Spacer()
+                Picker("", selection: $store.settings.mlxPromptCacheGB) {
+                    Text("Unlimited").tag(0)
+                    Text("1 GB").tag(1)
+                    Text("2 GB").tag(2)
+                    Text("4 GB").tag(4)
+                }
+                .labelsHidden()
+                .frame(width: 110)
             }
 
             HStack {

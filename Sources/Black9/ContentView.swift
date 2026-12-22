@@ -19,6 +19,31 @@ struct ContentView: View {
     @State private var scrollToBottomTrigger: Int = 0
     @State private var inspectorBeforeFocus: Bool = false
     @State private var selectedSlashIndex: Int = 0
+    @State private var pastedAttachment: String = ""
+    @State private var pastedMode: PromptPreparationMode = .smartExtract
+
+    private static let largePasteThreshold = 3_500
+
+    private var composerEditorHeight: CGFloat {
+        // Count up to 6 newlines in O(1) prefix work so pasting huge text never forces
+        // SwiftUI .fixedSize to lay out megabytes of wrapped text.
+        var lines = 1
+        var charsOnLast = 0
+        for ch in draftPrompt.prefix(1200) {
+            if ch == "\n" {
+                lines += 1
+                charsOnLast = 0
+            } else {
+                charsOnLast += 1
+                if charsOnLast > 78 {
+                    lines += 1
+                    charsOnLast = 0
+                }
+            }
+            if lines >= 7 { break }
+        }
+        return min(150, max(40, CGFloat(lines) * 19 + 20))
+    }
 
     private var isFocusMode: Bool {
         sidebarVisibility == .detailOnly && !showInspector
@@ -969,14 +994,28 @@ struct ContentView: View {
     // MARK: - Floating Composer (ChatGPT Mac + Craft + Raycast)
 
     private var composerView: some View {
-        let estimatedTokens = max(0, draftPrompt.count / 4)
-        let placeholderText = store.activeModelName.isEmpty
-            ? "Ask anything..."
-            : "Message \(store.activeModelName)..."
+        let composedLength = pastedAttachment.isEmpty
+            ? draftPrompt.count
+            : PromptCompactor.prepare(pastedText: pastedAttachment, query: draftPrompt, mode: pastedMode).count + draftPrompt.count
+        let estimatedTokens = max(0, composedLength / 4)
+        let placeholderText: String = {
+            if !pastedAttachment.isEmpty {
+                return "Ask about the pasted text (or press Return to analyze)..."
+            }
+            return store.activeModelName.isEmpty
+                ? "Ask anything..."
+                : "Message \(store.activeModelName)..."
+        }()
+        let canSend = !draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !pastedAttachment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return VStack(spacing: 0) {
             if store.isGenerating {
                 StreamingShimmerBar()
+            }
+
+            if !pastedAttachment.isEmpty {
+                pastedAttachmentBar
             }
 
             ZStack(alignment: .topLeading) {
@@ -991,14 +1030,21 @@ struct ContentView: View {
 
                 TextEditor(text: $draftPrompt)
                     .font(.system(size: 13.5))
-                    .frame(minHeight: 40, maxHeight: 150)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(height: composerEditorHeight)
                     .scrollContentBackground(.hidden)
                     .padding(.horizontal, 11)
                     .padding(.top, 11)
                     .padding(.bottom, 4)
-                    .onChange(of: draftPrompt) { _, _ in
+                    .onChange(of: draftPrompt) { _, newValue in
                         selectedSlashIndex = 0
+                        if newValue.count >= Self.largePasteThreshold {
+                            if pastedAttachment.isEmpty {
+                                pastedAttachment = newValue
+                            } else {
+                                pastedAttachment += "\n\n" + newValue
+                            }
+                            draftPrompt = ""
+                        }
                     }
                     .onKeyPress(phases: .down) { press in
                         let slashItems = matchingSlashCommands
@@ -1172,14 +1218,10 @@ struct ContentView: View {
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 24))
-                            .foregroundStyle(
-                                draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? Color.secondary.opacity(0.35)
-                                : Color.accentColor
-                            )
+                            .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.35))
                     }
                     .buttonStyle(.plain)
-                    .disabled(draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSend)
                     .help("Send message")
                 }
             }
@@ -1260,6 +1302,21 @@ struct ContentView: View {
             }
 
             HStack {
+                Text("Prompt Batch")
+                    .font(.caption)
+                Spacer()
+                Picker("", selection: $store.settings.numBatch) {
+                    Text("Auto (512)").tag(0)
+                    Text("1024").tag(1024)
+                    Text("2048 (Fast)").tag(2048)
+                    Text("4096 (Max)").tag(4096)
+                }
+                .labelsHidden()
+                .frame(width: 120)
+                .onChange(of: store.settings.numBatch) { _, _ in store.saveSettings() }
+            }
+
+            HStack {
                 Text("Keep Resident")
                     .font(.caption)
                 Spacer()
@@ -1283,20 +1340,91 @@ struct ContentView: View {
         .frame(width: 265)
     }
 
+    private var pastedAttachmentBar: some View {
+        let prepared = PromptCompactor.prepare(pastedText: pastedAttachment, query: draftPrompt, mode: pastedMode)
+        return HStack(spacing: 8) {
+            Image(systemName: "doc.text.fill")
+                .font(.caption)
+                .foregroundStyle(Color.accentColor)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Pasted · \(PromptCompactor.formatSizeAndTokens(pastedAttachment))")
+                    .font(.caption.weight(.semibold))
+                if pastedMode != .full {
+                    Text("Sending \(PromptCompactor.formatSizeAndTokens(prepared)) (\(pastedMode.label))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer()
+
+            HStack(spacing: 3) {
+                ForEach(PromptPreparationMode.allCases) { mode in
+                    Button {
+                        pastedMode = mode
+                    } label: {
+                        Text(mode.label)
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(pastedMode == mode ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .foregroundStyle(pastedMode == mode ? Color.accentColor : Color.secondary)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.hint)
+                }
+            }
+            .padding(2)
+            .background(Color.primary.opacity(0.055))
+            .clipShape(Capsule())
+
+            Button {
+                pastedAttachment = ""
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Remove pasted text")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.04))
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.5)
+        }
+    }
+
     private func submitDraft() {
         let text = draftPrompt
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
 
-        if let match = allSlashCommands.first(where: { $0.command.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            executeSlashCommand(match)
-            return
+        if pastedAttachment.isEmpty {
+            guard !trimmed.isEmpty else { return }
+            if let match = allSlashCommands.first(where: { $0.command.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                executeSlashCommand(match)
+                return
+            }
+            draftPrompt = ""
+            isAtBottom = true
+            scrollToBottomTrigger += 1
+            store.sendPrompt(text)
+        } else {
+            let finalPrompt = PromptCompactor.composePrompt(
+                pastedText: pastedAttachment,
+                userQuestion: text,
+                mode: pastedMode
+            )
+            guard !finalPrompt.isEmpty else { return }
+            pastedAttachment = ""
+            draftPrompt = ""
+            isAtBottom = true
+            scrollToBottomTrigger += 1
+            store.sendPrompt(finalPrompt)
         }
-
-        draftPrompt = ""
-        isAtBottom = true
-        scrollToBottomTrigger += 1
-        store.sendPrompt(text)
     }
 }
 
@@ -1432,6 +1560,7 @@ private struct MessageBubbleView: View {
     let onEdit: (String) -> Void
 
     @State private var showThinking = false
+    @State private var showFullUserMessage = false
     @State private var copied = false
     @State private var isHovered = false
 
@@ -1441,19 +1570,37 @@ private struct MessageBubbleView: View {
                 VStack(alignment: .trailing, spacing: 4) {
                     HStack {
                         Spacer(minLength: 90)
-                        Text(message.content)
-                            .font(.system(size: 13.5))
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .fill(Color.accentColor.opacity(theme == .white ? 0.14 : 0.22))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(Color.accentColor.opacity(0.22), lineWidth: 0.5)
-                            )
+                        VStack(alignment: .leading, spacing: 6) {
+                            let isLong = message.content.count > 2_500
+                            let displayed = (isLong && !showFullUserMessage)
+                                ? String(message.content.prefix(600)) + "\n…"
+                                : message.content
+                            Text(displayed)
+                                .font(.system(size: 13.5))
+                                .textSelection(.enabled)
+                            if isLong {
+                                Button {
+                                    showFullUserMessage.toggle()
+                                } label: {
+                                    Text(showFullUserMessage
+                                         ? "Collapse message"
+                                         : "Show full message (\(PromptCompactor.formatSizeAndTokens(message.content)))")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color.accentColor.opacity(theme == .white ? 0.14 : 0.22))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(Color.accentColor.opacity(0.22), lineWidth: 0.5)
+                        )
                     }
 
                     HStack(spacing: 10) {

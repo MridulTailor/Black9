@@ -14,6 +14,8 @@ struct VerifyCore {
         testMathRendering()
         try testThemePersistence()
         testSyntaxHighlighting()
+        try testPrefixCacheStabilityAndBatchOption()
+        testPromptCompactor()
         print("ALL CORE CHECKS PASSED")
     }
 
@@ -320,5 +322,63 @@ struct VerifyCore {
         let unterminated = "let x = \"streaming..."
         let streamHighlighted = CodeSyntaxHighlighter.highlight(code: unterminated, language: "swift")
         assert(String(streamHighlighted.characters) == unterminated)
+    }
+
+    static func testPrefixCacheStabilityAndBatchOption() throws {
+        var settings = RequestSettings()
+        settings.thinkMode = .off
+        settings.legacyNoThinkPrefix = true
+
+        let history = [
+            ChatMessage(role: .user, content: "Long pasted document"),
+            ChatMessage(role: .assistant, content: "Acknowledged."),
+            ChatMessage(role: .user, content: "Follow-up question")
+        ]
+
+        let ollama = OllamaClient()
+        let (oData, _) = try ollama.buildChatPayload(model: "qwen3:8b", systemPrompt: "", history: history, settings: settings)
+        let oObj = try JSONSerialization.jsonObject(with: oData) as! [String: Any]
+        let oMsgs = oObj["messages"] as! [[String: Any]]
+        assert((oMsgs[0]["content"] as? String) == "/no_think\nLong pasted document")
+        assert((oMsgs[2]["content"] as? String) == "/no_think\nFollow-up question")
+        let oOpts = oObj["options"] as! [String: Any]
+        assert((oOpts["num_batch"] as? Int) == 2048)
+
+        let mlx = MLXClient()
+        let (mData, _) = try mlx.buildChatPayload(model: "mlx-community/Qwen3-8B-abliterated-v2-mxfp4", systemPrompt: "", history: history, settings: settings)
+        let mObj = try JSONSerialization.jsonObject(with: mData) as! [String: Any]
+        let mMsgs = mObj["messages"] as! [[String: Any]]
+        assert((mMsgs[0]["content"] as? String) == "/no_think\nLong pasted document")
+        assert((mMsgs[2]["content"] as? String) == "/no_think\nFollow-up question")
+    }
+
+    static func testPromptCompactor() {
+        let noisy = "\u{1B}[31mERROR\u{1B}[0m failed to bind\nheartbeat ok\nheartbeat ok\nheartbeat ok\n\n\n\nDone"
+        let compacted = PromptCompactor.compactText(noisy)
+        assert(!compacted.contains("\u{1B}"), "ANSI escapes must be removed")
+        assert(compacted.contains("ERROR failed to bind"))
+        assert(compacted.contains("[repeated 2x]"))
+        assert(!compacted.contains("\n\n\n"), "Blank lines must collapse")
+
+        var sections: [String] = ["# Service Startup Log\nBooting worker pool version 9.1."]
+        for i in 1...18 {
+            if i == 11 {
+                sections.append("Section 11: Critical TLS certificate mismatch for auth.internal.example causing handshake failure code 525.")
+            } else {
+                sections.append("Section \(i): Routine telemetry metric collection batch \(i) completed normally in 12ms with zero dropped packets and nominal CPU utilization across worker nodes.")
+            }
+        }
+        let doc = sections.joined(separator: "\n\n")
+        let extracted = PromptCompactor.extractRelevantChunks(
+            from: doc,
+            query: "Why did TLS handshake fail with 525?",
+            maxBudgetChars: 2400
+        )
+        assert(extracted.contains("Service Startup Log"), "Opening framing chunk must stay")
+        assert(extracted.contains("TLS certificate mismatch"), "BM25 must select matching section 11")
+        assert(extracted.count < doc.count, "Extracted text must be much smaller than input")
+
+        let composed = PromptCompactor.composePrompt(pastedText: doc, userQuestion: "Explain error 525", mode: .smartExtract)
+        assert(composed.hasPrefix("Explain error 525\n\n<pasted_context>"))
     }
 }

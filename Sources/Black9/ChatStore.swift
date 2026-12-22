@@ -434,6 +434,9 @@ final class ChatStore: ObservableObject {
         if let kvBits = settings.mlxKVCacheMode.cliBits {
             args.append(contentsOf: ["--kv-bits", "\(kvBits)"])
         }
+        if settings.mlxPromptCacheGB > 0 {
+            args.append(contentsOf: ["--prompt-cache-bytes", "\(settings.mlxPromptCacheGB)G"])
+        }
         proc.arguments = args
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
