@@ -151,9 +151,9 @@ struct RequestSettings: Codable, Equatable {
     var mlxDraftModel: String = ""
     var mlxNumDraftTokens: Int = 3
     var mlxKVCacheMode: MLXKVCacheMode = .full
-    var mlxPrefillStepSize: Int = 4096
+    var mlxPrefillStepSize: Int = 1024
     var mlxPromptCacheSize: Int = 10
-    var mlxPromptCacheGB: Int = 2   // --prompt-cache-bytes cap (0 = unlimited)
+    var mlxPromptCacheGB: Int = 1   // --prompt-cache-bytes cap (0 = unlimited)
     /// Tool Calling (Free, Open-Source, Sandboxed)
     var toolsEnabled: Bool = false
     var toolRequireApproval: Bool = false
@@ -202,9 +202,9 @@ struct RequestSettings: Codable, Equatable {
         mlxDraftModel = try c.decodeIfPresent(String.self, forKey: .mlxDraftModel) ?? ""
         mlxNumDraftTokens = try c.decodeIfPresent(Int.self, forKey: .mlxNumDraftTokens) ?? 3
         mlxKVCacheMode = try c.decodeIfPresent(MLXKVCacheMode.self, forKey: .mlxKVCacheMode) ?? .full
-        mlxPrefillStepSize = try c.decodeIfPresent(Int.self, forKey: .mlxPrefillStepSize) ?? 4096
+        mlxPrefillStepSize = try c.decodeIfPresent(Int.self, forKey: .mlxPrefillStepSize) ?? 1024
         mlxPromptCacheSize = try c.decodeIfPresent(Int.self, forKey: .mlxPromptCacheSize) ?? 10
-        mlxPromptCacheGB = try c.decodeIfPresent(Int.self, forKey: .mlxPromptCacheGB) ?? 2
+        mlxPromptCacheGB = try c.decodeIfPresent(Int.self, forKey: .mlxPromptCacheGB) ?? 1
         toolsEnabled = try c.decodeIfPresent(Bool.self, forKey: .toolsEnabled) ?? false
         toolRequireApproval = try c.decodeIfPresent(Bool.self, forKey: .toolRequireApproval) ?? false
         enabledToolIDs = try c.decodeIfPresent(Set<String>.self, forKey: .enabledToolIDs) ?? ["get_current_datetime", "calculate_math", "wikipedia_search", "web_search", "fetch_webpage"]

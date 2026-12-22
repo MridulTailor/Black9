@@ -314,14 +314,26 @@ final class MLXClient: Sendable {
 
         var inlineThinkParser = InlineThinkParser()
         var bufferedToolCalls: [Int: (id: String, name: String, args: String)] = [:]
+        var receivedDone = false
 
         for try await rawLine in bytes.lines {
             try Task.checkCancellation()
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("{"),
+               let errData = line.data(using: .utf8),
+               let errJSON = try? JSONSerialization.jsonObject(with: errData) as? [String: Any] {
+                if let msg = errJSON["error"] as? String {
+                    throw MLXError.httpError(500, msg)
+                }
+                if let errObj = errJSON["error"] as? [String: Any], let msg = errObj["message"] as? String {
+                    throw MLXError.httpError(500, msg)
+                }
+            }
             guard line.hasPrefix("data:") else { continue }
             let payloadStr = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
 
             if payloadStr == "[DONE]" {
+                receivedDone = true
                 let flushed = inlineThinkParser.flush()
                 let completedTools: [ToolCallRecord] = bufferedToolCalls
                     .sorted { $0.key < $1.key }
@@ -439,6 +451,13 @@ final class MLXClient: Sendable {
                     done: false
                 ))
             }
+        }
+
+        if !receivedDone {
+            throw MLXError.httpError(
+                500,
+                "MLX server closed the stream before finishing (likely Metal out-of-memory on a long prompt; lower Prefill Step to 1024/512, enable 8-bit KV, or start a fresh chat)."
+            )
         }
     }
 }

@@ -419,6 +419,11 @@ final class ChatStore: ObservableObject {
             return
         }
 
+        if hardware.totalMemoryGB <= 20 && settings.mlxPrefillStepSize > 2048 {
+            settings.mlxPrefillStepSize = 1024
+            saveSettings()
+        }
+
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: serverBin)
         var args = [
@@ -432,14 +437,16 @@ final class ChatStore: ObservableObject {
             "--model", activeModelName
         ]
         if let kvBits = settings.mlxKVCacheMode.cliBits {
-            args.append(contentsOf: ["--kv-bits", "\(kvBits)"])
+            args.append(contentsOf: ["--kv-bits", "\(kvBits)", "--quantized-kv-start", "512"])
         }
         if settings.mlxPromptCacheGB > 0 {
             args.append(contentsOf: ["--prompt-cache-bytes", "\(settings.mlxPromptCacheGB)G"])
         }
         proc.arguments = args
         proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
+        let logPath = "/tmp/black9-mlx-server.log"
+        FileManager.default.createFile(atPath: logPath, contents: nil)
+        proc.standardError = FileHandle(forWritingAtPath: logPath) ?? FileHandle.nullDevice
 
         do {
             try proc.run()

@@ -264,6 +264,7 @@ final class OllamaClient: Sendable {
 
         // Tracks inline <think>...</think> tags if a model emits them inside message.content
         var inlineThinkParser = InlineThinkParser()
+        var receivedDone = false
 
         for try await line in bytes.lines {
             try Task.checkCancellation()
@@ -322,6 +323,7 @@ final class OllamaClient: Sendable {
             }
 
             let isDone = (json["done"] as? Bool) ?? false
+            if isDone { receivedDone = true }
             var metrics: InferenceMetrics? = nil
 
             if isDone {
@@ -361,6 +363,10 @@ final class OllamaClient: Sendable {
                     done: isDone
                 ))
             }
+        }
+
+        if !receivedDone {
+            throw OllamaError.httpError(500, "Ollama closed the stream before finishing. Check model memory or context size.")
         }
     }
 }

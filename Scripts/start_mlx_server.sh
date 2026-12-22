@@ -35,6 +35,6 @@ exec "$SERVER_BIN" \
   --max-tokens 4096 \
   --temp 0.6 \
   --min-p 0.05 \
-  --prefill-step-size 4096 \
-  --prompt-cache-bytes 2G \
+  --prefill-step-size 1024 \
+  --prompt-cache-bytes 1G \
   --model "$MODEL"

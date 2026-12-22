@@ -359,13 +359,14 @@ struct InspectorView: View {
                     .font(.caption)
                 Spacer()
                 Picker("", selection: $store.settings.mlxPrefillStepSize) {
-                    Text("1024").tag(1024)
+                    Text("512 (Min Mem)").tag(512)
+                    Text("1024 (Safe 16GB)").tag(1024)
                     Text("2048").tag(2048)
-                    Text("4096").tag(4096)
+                    Text("4096 (32GB+)").tag(4096)
                     Text("8192").tag(8192)
                 }
                 .labelsHidden()
-                .frame(width: 110)
+                .frame(width: 130)
             }
 
             HStack {
