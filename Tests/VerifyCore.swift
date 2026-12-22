@@ -278,5 +278,12 @@ struct VerifyCore {
         } else {
             assertionFailure("Expected mathBlock")
         }
+
+        // Native baselineOffset superscripts avoid Unicode fallback spacing gaps like ¹⁰ ⁸
+        let attr = MathFormatter.buildMathAttributedString("A = 12500 (1 + 0.006125)^{108}", baseSize: 15)
+        let renderedPlain = String(attr.characters)
+        assert(renderedPlain == "A = 12500 (1 + 0.006125)108", "Got: \(renderedPlain)")
+        let hasRaisedRun = attr.runs.contains { ($0.baselineOffset ?? 0) > 0 && String(attr[$0.range].characters) == "108" }
+        assert(hasRaisedRun, "Expected raised 108 superscript run")
     }
 }

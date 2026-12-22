@@ -394,9 +394,51 @@ struct ContentView: View {
             }
 
             messageFeed
+            if let pendingMsg = pendingApprovalMessage, let tid = store.selectedThreadID {
+                Divider()
+                stickyToolApprovalBar(threadID: tid, message: pendingMsg)
+            }
             Divider()
             composerView
         }
+    }
+
+    private var pendingApprovalMessage: ChatMessage? {
+        store.currentThread?.messages.last { msg in
+            msg.role == .assistant && msg.toolCalls.contains(where: { $0.status == .awaitingApproval })
+        }
+    }
+
+    private func stickyToolApprovalBar(threadID: UUID, message: ChatMessage) -> some View {
+        let awaiting = message.toolCalls.filter { $0.status == .awaitingApproval }
+        return HStack(spacing: 10) {
+            Image(systemName: "hand.raised.fill")
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Permission required to run \(awaiting.count == 1 ? awaiting[0].name : "\(awaiting.count) tools")")
+                    .font(.caption.weight(.semibold))
+                if let first = awaiting.first {
+                    Text(first.argumentsJSON.replacingOccurrences(of: "\\/", with: "/"))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            Button("Deny", role: .cancel) {
+                store.denyPendingTools(threadID: threadID, messageID: message.id)
+            }
+            .controlSize(.small)
+
+            Button("Allow & Run") {
+                store.approvePendingTools(threadID: threadID, messageID: message.id)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color.orange.opacity(0.12))
     }
 
     private var quickControlStrip: some View {
@@ -971,6 +1013,23 @@ private struct MessageBubbleView: View {
                         }
                     }
 
+                    if message.content.isEmpty && message.thinking.isEmpty && message.toolCalls.isEmpty && isGenerating && isLastAssistant {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Thinking...")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if message.isError {
+                        Text(message.content)
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                    } else if !message.content.isEmpty {
+                        FastMarkdownView(text: message.content)
+                    }
+
                     if !message.toolCalls.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(message.toolCalls) { tc in
@@ -988,27 +1047,10 @@ private struct MessageBubbleView: View {
                                         .controlSize(.small)
                                 }
                                 .padding(8)
-                                .background(Color.accentColor.opacity(0.1))
+                                .background(Color.orange.opacity(0.12))
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
                         }
-                    }
-
-                    if message.content.isEmpty && message.thinking.isEmpty && message.toolCalls.isEmpty && isGenerating && isLastAssistant {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Thinking...")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if message.isError {
-                        Text(message.content)
-                            .font(.callout)
-                            .foregroundStyle(.red)
-                            .textSelection(.enabled)
-                    } else if !message.content.isEmpty {
-                        FastMarkdownView(text: message.content)
                     }
 
                     HStack(spacing: 10) {

@@ -416,28 +416,168 @@ enum MathFormatter {
         return out
     }
 
-    static func latexToReadable(_ raw: String) -> String {
+    /// Converts a raw LaTeX expression to an AttributedString using native baselineOffset
+    /// for superscripts/subscripts (avoids macOS font-fallback spacing gaps like `¹⁰ ⁸`).
+    static func buildMathAttributedString(
+        _ raw: String,
+        baseSize: CGFloat = 14,
+        design: Font.Design = .serif
+    ) -> AttributedString {
+        let normalized = normalizeLatexKeepScriptMarkers(raw)
+        return renderScriptsAttributed(normalized, baseSize: baseSize, design: design)
+    }
+
+    static func normalizeLatexKeepScriptMarkers(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Replace \text{...} / \mathrm{...} / \mathbf{...}
         for cmd in ["\\text", "\\mathrm", "\\mathbf", "\\mathit", "\\operatorname"] {
             s = replaceSingleArgCommand(s, command: cmd) { $0 }
         }
 
-        // Replace \sqrt{...}
         s = replaceSingleArgCommand(s, command: "\\sqrt") { inner in
             let trimmed = inner.trimmingCharacters(in: .whitespaces)
             let isSimple = trimmed.allSatisfy { $0.isLetter || $0.isNumber }
             return isSimple ? "√\(trimmed)" : "√(\(trimmed))"
         }
 
-        // Replace \frac{a}{b}
         s = replaceFrac(s)
 
-        // Symbols & Greek letters (longest command first so \neq beats \ne, \subseteq beats \subset)
         for (cmd, uni) in symbolMap.sorted(by: { $0.0.count > $1.0.count }) {
             s = s.replacingOccurrences(of: cmd, with: uni)
         }
+
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func renderScriptsAttributed(
+        _ input: String,
+        baseSize: CGFloat,
+        design: Font.Design
+    ) -> AttributedString {
+        let chars = Array(input)
+        var result = AttributedString()
+        var plainBuffer = ""
+        let baseFont = Font.system(size: baseSize, design: design)
+        let scriptFont = Font.system(size: max(9, (baseSize * 0.72).rounded()), design: design)
+
+        func flushPlain() {
+            guard !plainBuffer.isEmpty else { return }
+            var seg = AttributedString(plainBuffer)
+            seg.font = baseFont
+            result.append(seg)
+            plainBuffer.removeAll(keepingCapacity: true)
+        }
+
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if (c == "^" || c == "_") && i + 1 < chars.count {
+                let isSuper = (c == "^")
+                let offset: CGFloat = isSuper ? baseSize * 0.34 : -baseSize * 0.20
+
+                if chars[i + 1] == "{", let (group, endIdx) = readBraceGroup(chars, at: i + 1) {
+                    flushPlain()
+                    let cleaned = group.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "")
+                    var seg = AttributedString(cleaned)
+                    seg.font = scriptFont
+                    seg.baselineOffset = offset
+                    result.append(seg)
+                    i = endIdx
+                    continue
+                } else if chars[i + 1].isLetter || chars[i + 1].isNumber {
+                    // Single token (or consecutive digits for ^108 without braces)
+                    flushPlain()
+                    var endIdx = i + 2
+                    if chars[i + 1].isNumber {
+                        while endIdx < chars.count && chars[endIdx].isNumber {
+                            endIdx += 1
+                        }
+                    }
+                    let token = String(chars[(i + 1)..<endIdx])
+                    var seg = AttributedString(token)
+                    seg.font = scriptFont
+                    seg.baselineOffset = offset
+                    result.append(seg)
+                    i = endIdx
+                    continue
+                }
+            } else if c == "{" || c == "}" {
+                i += 1
+                continue
+            }
+            plainBuffer.append(c)
+            i += 1
+        }
+        flushPlain()
+        return result
+    }
+
+    /// Splits prose into markdown chunks and inline math chunks so math renders with native baselineOffset.
+    static func splitInlineMathSegments(in text: String) -> [(isMath: Bool, text: String)] {
+        guard text.contains("$") || text.contains("\\(") else { return [(false, text)] }
+        let chars = Array(text)
+        var segments: [(Bool, String)] = []
+        var buffer = ""
+        var i = 0
+        var inInlineCode = false
+
+        func flushProse() {
+            if !buffer.isEmpty {
+                segments.append((false, buffer))
+                buffer.removeAll(keepingCapacity: true)
+            }
+        }
+
+        while i < chars.count {
+            if chars[i] == "`" {
+                inInlineCode.toggle()
+                buffer.append(chars[i])
+                i += 1
+                continue
+            }
+
+            if !inInlineCode {
+                if i + 1 < chars.count && chars[i] == "\\" && chars[i + 1] == "(" {
+                    if let end = findClosing(chars, from: i + 2, token: ["\\", ")"]) {
+                        flushProse()
+                        segments.append((true, String(chars[(i + 2)..<end])))
+                        i = end + 2
+                        continue
+                    }
+                }
+
+                if i + 1 < chars.count && chars[i] == "$" && chars[i + 1] == "$" {
+                    if let end = findClosing(chars, from: i + 2, token: ["$", "$"]) {
+                        flushProse()
+                        segments.append((true, String(chars[(i + 2)..<end])))
+                        i = end + 2
+                        continue
+                    }
+                }
+
+                if chars[i] == "$" {
+                    if let end = findNextUnescapedDollar(chars, from: i + 1) {
+                        let inner = String(chars[(i + 1)..<end])
+                        if looksLikeMath(inner) {
+                            flushProse()
+                            segments.append((true, inner))
+                            i = end + 1
+                            continue
+                        }
+                    }
+                }
+            }
+
+            buffer.append(chars[i])
+            i += 1
+        }
+        flushProse()
+        return segments
+    }
+
+    static func latexToReadable(_ raw: String) -> String {
+        var s = normalizeLatexKeepScriptMarkers(raw)
 
         // Superscripts & subscripts (^{10}, ^2, _{i})
         s = applyScripts(s, trigger: "^", map: superscriptChars, fallbackPrefix: "^")
@@ -461,7 +601,7 @@ enum MathFormatter {
         var idx2 = nextIdx
         while idx2 < chars.count && chars[idx2].isWhitespace { idx2 += 1 }
         guard let (den, endIdx) = readBraceGroup(chars, at: idx2), endIdx == chars.count else { return nil }
-        return (latexToReadable(num), latexToReadable(den))
+        return (num, den)
     }
 
     private static func looksLikeMath(_ inner: String) -> Bool {
@@ -594,35 +734,68 @@ enum MathFormatter {
 private struct InlineMarkdownText: View {
     let text: String
     var font: Font = .system(size: 13.5)
+    var baseSize: CGFloat = 13.5
 
-    init(_ text: String, font: Font = .system(size: 13.5)) {
+    init(_ text: String, font: Font = .system(size: 13.5), baseSize: CGFloat = 13.5) {
         self.text = text
         self.font = font
+        self.baseSize = baseSize
     }
 
-    private var renderedText: String {
-        MathFormatter.formatInlineMath(in: text)
+    private var combinedAttributed: AttributedString {
+        let segments = MathFormatter.splitInlineMathSegments(in: text)
+        var out = AttributedString()
+        for seg in segments {
+            if seg.isMath {
+                out.append(MathFormatter.buildMathAttributedString(seg.text, baseSize: baseSize, design: .serif))
+            } else if let attr = try? AttributedString(
+                markdown: seg.text,
+                options: AttributedString.MarkdownParsingOptions(
+                    interpretedSyntax: .inlineOnlyPreservingWhitespace
+                )
+            ) {
+                var styled = attr
+                // Apply base font only where markdown didn't set monospace/code
+                for run in styled.runs where run.font == nil {
+                    styled[run.range].font = font
+                }
+                out.append(styled)
+            } else {
+                var plain = AttributedString(seg.text)
+                plain.font = font
+                out.append(plain)
+            }
+        }
+        return out
     }
 
     var body: some View {
-        if let attr = try? AttributedString(
-            markdown: renderedText,
-            options: AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-        ) {
-            Text(attr)
-                .font(font)
-                .textSelection(.enabled)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text(renderedText)
-                .font(font)
-                .textSelection(.enabled)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
+        Text(combinedAttributed)
+            .textSelection(.enabled)
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct HeadingBlock: View {
+    let level: Int
+    let text: String
+
+    private var size: CGFloat {
+        switch level {
+        case 1: return 20
+        case 2: return 17
+        case 3: return 15
+        default: return 13.5
         }
+    }
+
+    private var font: Font {
+        .system(size: size, weight: level <= 2 ? .bold : .semibold)
+    }
+
+    var body: some View {
+        InlineMarkdownText(text, font: font, baseSize: size)
     }
 }
 
@@ -633,17 +806,15 @@ private struct MathBlockView: View {
         Group {
             if let frac = MathFormatter.extractTopLevelFraction(latex) {
                 VStack(spacing: 3) {
-                    Text(frac.numerator)
+                    Text(MathFormatter.buildMathAttributedString(frac.numerator, baseSize: 15, design: .serif))
                     Rectangle()
                         .fill(Color.primary.opacity(0.65))
                         .frame(height: 1)
                         .frame(maxWidth: 260)
-                    Text(frac.denominator)
+                    Text(MathFormatter.buildMathAttributedString(frac.denominator, baseSize: 15, design: .serif))
                 }
-                .font(.system(size: 15, design: .serif))
             } else {
-                Text(MathFormatter.latexToReadable(latex))
-                    .font(.system(size: 15, design: .serif))
+                Text(MathFormatter.buildMathAttributedString(latex, baseSize: 15, design: .serif))
             }
         }
         .textSelection(.enabled)
@@ -656,24 +827,6 @@ private struct MathBlockView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.primary.opacity(0.08), lineWidth: 1)
         )
-    }
-}
-
-private struct HeadingBlock: View {
-    let level: Int
-    let text: String
-
-    private var font: Font {
-        switch level {
-        case 1: return .system(size: 20, weight: .bold)
-        case 2: return .system(size: 17, weight: .bold)
-        case 3: return .system(size: 15, weight: .semibold)
-        default: return .system(size: 13.5, weight: .semibold)
-        }
-    }
-
-    var body: some View {
-        InlineMarkdownText(text, font: font)
     }
 }
 
