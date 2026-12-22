@@ -1035,21 +1035,6 @@ private struct MessageBubbleView: View {
                             ForEach(message.toolCalls) { tc in
                                 ToolCallCardView(record: tc)
                             }
-                            if message.toolCalls.contains(where: { $0.status == .awaitingApproval }) {
-                                HStack(spacing: 8) {
-                                    Text("Allow tool execution?")
-                                        .font(.caption.weight(.medium))
-                                    Spacer()
-                                    Button("Deny", role: .cancel, action: onDenyTools)
-                                        .controlSize(.small)
-                                    Button("Allow & Run", action: onApproveTools)
-                                        .buttonStyle(.borderedProminent)
-                                        .controlSize(.small)
-                                }
-                                .padding(8)
-                                .background(Color.orange.opacity(0.12))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            }
                         }
                     }
 

@@ -342,7 +342,7 @@ enum MathFormatter {
         ("\\Theta", "Θ"), ("\\Lambda", "Λ"), ("\\Xi", "Ξ"), ("\\Pi", "Π"),
         ("\\Sigma", "Σ"), ("\\Phi", "Φ"), ("\\Psi", "Ψ"), ("\\Omega", "Ω"),
         ("\\quad", "  "), ("\\qquad", "    "), ("\\,", " "), ("\\;", " "), ("\\!", ""),
-        ("\\left", ""), ("\\right", "")
+        ("\\%", "%"), ("\\$", "$"), ("\\left", ""), ("\\right", "")
     ]
 
     private static let superscriptChars: [Character: Character] = [
