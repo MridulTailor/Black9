@@ -42,7 +42,7 @@ Heavy Electron and WebView chat wrappers waste hundreds of megabytes of Unified 
   - Toggle **Tools** on/off anytime with zero bloat when disabled (`tools` array omitted).
   - Includes **Date & Time**, **Pure-Swift Math Evaluator** (no `eval`/shell), **Wikipedia Lookup** (free Wikimedia API), **Open Web Search** (self-hosted **SearXNG** or zero-key **DuckDuckGo HTML**), **SSRF-Protected Webpage Reader** (blocks loopback/private/metadata IPs), and **Read-Only Workspace File Tools** (strictly scoped to a chosen folder, symlink-canonicalized, blocking `.env`/`.git`/keys).
   - Supports **Ask Before Running** inline approval (`Allow & Run` / `Deny`) or automatic read-only execution—with zero shell or file-write tools by design.
-- **Fast Native Markdown:** Zero-WebView block + inline Markdown renderer (headings, nested lists, checkboxes, blockquotes, tables, code blocks with copy) and 50fps coalesced token streaming.
+- **Native Markdown + LaTeX + Themes:** Zero-WebView block + inline Markdown and LaTeX math renderer, 50fps coalesced token streaming, and persistent **System / White / Black** theme switcher.
 
 ---
 

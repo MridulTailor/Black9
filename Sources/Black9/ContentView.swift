@@ -38,6 +38,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showHardwareGuide) {
             HardwareGuideView(store: store)
+                .preferredColorScheme(store.settings.theme.colorScheme)
         }
         .alert("Rename Chat", isPresented: Binding(
             get: { renamingThreadID != nil },
@@ -63,6 +64,25 @@ struct ContentView: View {
                     Label("Speed Guide", systemImage: "gauge.with.dots.needle.67percent")
                 }
                 .help("Local Hardware & Speed Guide")
+
+                Menu {
+                    ForEach(AppTheme.allCases) { mode in
+                        Button {
+                            store.settings.theme = mode
+                            store.saveSettings()
+                        } label: {
+                            HStack {
+                                Label(mode.label, systemImage: mode.icon)
+                                if store.settings.theme == mode {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Theme: \(store.settings.theme.label)", systemImage: store.settings.theme.icon)
+                }
+                .help("Switch appearance (System / White / Black)")
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.15)) {
@@ -375,6 +395,18 @@ struct ContentView: View {
 
     // MARK: - Main Chat Column
 
+    private var canvasBackground: Color {
+        store.settings.theme == .black
+        ? Color(red: 0.035, green: 0.04, blue: 0.05)
+        : Color(nsColor: .windowBackgroundColor)
+    }
+
+    private var composerCardBackground: Color {
+        store.settings.theme == .black
+        ? Color(red: 0.065, green: 0.072, blue: 0.09)
+        : Color(nsColor: .textBackgroundColor)
+    }
+
     private var mainChatColumn: some View {
         VStack(spacing: 0) {
             quickControlStrip
@@ -401,6 +433,7 @@ struct ContentView: View {
             Divider()
             composerView
         }
+        .background(canvasBackground)
     }
 
     private var pendingApprovalMessage: ChatMessage? {
@@ -535,7 +568,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(canvasBackground)
     }
 
     private var contextPopoverView: some View {
@@ -894,7 +927,7 @@ struct ContentView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 8)
             }
-            .background(Color(nsColor: .textBackgroundColor))
+            .background(composerCardBackground)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
@@ -902,7 +935,7 @@ struct ContentView: View {
             )
         }
         .padding(12)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(canvasBackground)
     }
 
     private func submitDraft() {

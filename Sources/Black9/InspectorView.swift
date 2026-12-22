@@ -62,13 +62,31 @@ struct InspectorView: View {
             }
         }
         .frame(minWidth: 310, idealWidth: 340, maxWidth: 400)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(
+            store.settings.theme == .black
+            ? Color(red: 0.045, green: 0.05, blue: 0.065)
+            : Color(nsColor: .controlBackgroundColor)
+        )
     }
 
     // MARK: - Controls Tab
 
     private var requestTuningSection: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Text("Appearance")
+                .font(.subheadline.weight(.semibold))
+
+            Picker("Theme", selection: $store.settings.theme) {
+                ForEach(AppTheme.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .onChange(of: store.settings.theme) { _, _ in store.saveSettings() }
+
+            Divider()
+
             Text("Endpoint & Behavior")
                 .font(.subheadline.weight(.semibold))
 

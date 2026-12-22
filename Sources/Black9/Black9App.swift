@@ -13,7 +13,11 @@ struct Black9App: App {
     var body: some Scene {
         WindowGroup("Black9") {
             ContentView(store: store)
+                .preferredColorScheme(store.settings.theme.colorScheme)
                 .frame(minWidth: 820, minHeight: 560)
+                .onAppear {
+                    store.applyAppAppearance()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     store.terminateManagedProcesses()
                 }

@@ -1,4 +1,39 @@
 import Foundation
+import SwiftUI
+
+// MARK: - App Theme
+
+enum AppTheme: String, CaseIterable, Codable, Identifiable {
+    case system = "system"
+    case white = "white"
+    case black = "black"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "System"
+        case .white: return "White"
+        case .black: return "Black"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .white: return "sun.max.fill"
+        case .black: return "moon.fill"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .white: return .light
+        case .black: return .dark
+        }
+    }
+}
 
 // MARK: - Inference Backend
 
@@ -92,6 +127,7 @@ enum ThinkMode: String, CaseIterable, Codable, Identifiable {
 
 struct RequestSettings: Codable, Equatable {
     var backend: InferenceBackend = .ollama
+    var theme: AppTheme = .system
     var host: String = "http://127.0.0.1:11434"
     var mlxHost: String = "http://127.0.0.1:8080"
     var mlxModel: String = "mlx-community/Qwen3-4B-4bit"
@@ -128,7 +164,7 @@ struct RequestSettings: Codable, Equatable {
     var sendOnReturn: Bool = true
 
     enum CodingKeys: String, CodingKey {
-        case backend, host, mlxHost, mlxModel, thinkMode, numCtx, keepAlive, numPredict
+        case backend, theme, host, mlxHost, mlxModel, thinkMode, numCtx, keepAlive, numPredict
         case customSampling, temperature, topP, topK, minP, repeatPenalty, repetitionContextSize
         case xtcProbability, xtcThreshold, stopSequencesText, seedText
         case mlxDraftModel, mlxNumDraftTokens, mlxKVCacheMode, mlxPrefillStepSize, mlxPromptCacheSize
@@ -141,6 +177,7 @@ struct RequestSettings: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         backend = try c.decodeIfPresent(InferenceBackend.self, forKey: .backend) ?? .ollama
+        theme = try c.decodeIfPresent(AppTheme.self, forKey: .theme) ?? .system
         host = try c.decodeIfPresent(String.self, forKey: .host) ?? "http://127.0.0.1:11434"
         mlxHost = try c.decodeIfPresent(String.self, forKey: .mlxHost) ?? "http://127.0.0.1:8080"
         mlxModel = try c.decodeIfPresent(String.self, forKey: .mlxModel) ?? "mlx-community/Qwen3-4B-4bit"

@@ -12,6 +12,7 @@ struct VerifyCore {
         testMLXCacheDiscoveryParsing()
         try testToolSchemasAndSecurity()
         testMathRendering()
+        try testThemePersistence()
         print("ALL CORE CHECKS PASSED")
     }
 
@@ -285,5 +286,17 @@ struct VerifyCore {
         assert(renderedPlain == "A = 12500 (1 + 0.006125)108", "Got: \(renderedPlain)")
         let hasRaisedRun = attr.runs.contains { ($0.baselineOffset ?? 0) > 0 && String(attr[$0.range].characters) == "108" }
         assert(hasRaisedRun, "Expected raised 108 superscript run")
+    }
+
+    static func testThemePersistence() throws {
+        var s = RequestSettings()
+        assert(s.theme == .system)
+        s.theme = .black
+        let data = try JSONEncoder().encode(s)
+        let decoded = try JSONDecoder().decode(RequestSettings.self, from: data)
+        assert(decoded.theme == .black)
+        assert(AppTheme.white.colorScheme == .light)
+        assert(AppTheme.black.colorScheme == .dark)
+        assert(AppTheme.system.colorScheme == nil)
     }
 }

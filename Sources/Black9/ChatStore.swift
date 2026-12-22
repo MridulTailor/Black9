@@ -52,6 +52,7 @@ final class ChatStore: ObservableObject {
 
         try? fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
         loadPersistedState()
+        applyAppAppearance()
 
         if threads.isEmpty {
             let initial = ChatThread()
@@ -821,8 +822,20 @@ final class ChatStore: ObservableObject {
     // MARK: - Persistence
 
     func saveSettings() {
+        applyAppAppearance()
         if let data = try? JSONEncoder().encode(settings) {
             try? data.write(to: settingsURL, options: .atomic)
+        }
+    }
+
+    func applyAppAppearance() {
+        switch settings.theme {
+        case .system:
+            NSApp.appearance = nil
+        case .white:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .black:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
         }
     }
 
