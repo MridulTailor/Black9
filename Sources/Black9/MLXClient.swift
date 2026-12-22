@@ -165,12 +165,16 @@ final class MLXClient: Sendable {
         }
 
         let validHistory = history.filter { !$0.isError }
-        for msg in validHistory {
+        let lastBrowserSnapshotIdx = validHistory.lastIndex {
+            $0.role == .tool && $0.content.contains("<untrusted_webpage_data")
+        }
+        for (idx, msg) in validHistory.enumerated() {
             if msg.role == .tool {
+                let isStaleSnapshot = (lastBrowserSnapshotIdx != nil && idx != lastBrowserSnapshotIdx! && msg.content.contains("<untrusted_webpage_data"))
                 wireMessages.append([
                     "role": "tool",
                     "tool_call_id": msg.toolCallID ?? "",
-                    "content": msg.content
+                    "content": isStaleSnapshot ? "[Earlier webpage snapshot omitted to conserve context and memory]" : msg.content
                 ])
                 continue
             }

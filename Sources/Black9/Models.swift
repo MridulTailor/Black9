@@ -152,7 +152,7 @@ struct RequestSettings: Codable, Equatable {
     var mlxNumDraftTokens: Int = 3
     var mlxKVCacheMode: MLXKVCacheMode = .full
     var mlxPrefillStepSize: Int = 1024
-    var mlxPromptCacheSize: Int = 10
+    var mlxPromptCacheSize: Int = 2
     var mlxPromptCacheGB: Int = 1   // --prompt-cache-bytes cap (0 = unlimited)
     /// Tool Calling (Free, Open-Source, Sandboxed)
     var toolsEnabled: Bool = false
@@ -207,7 +207,7 @@ struct RequestSettings: Codable, Equatable {
         mlxNumDraftTokens = try c.decodeIfPresent(Int.self, forKey: .mlxNumDraftTokens) ?? 3
         mlxKVCacheMode = try c.decodeIfPresent(MLXKVCacheMode.self, forKey: .mlxKVCacheMode) ?? .full
         mlxPrefillStepSize = try c.decodeIfPresent(Int.self, forKey: .mlxPrefillStepSize) ?? 1024
-        mlxPromptCacheSize = try c.decodeIfPresent(Int.self, forKey: .mlxPromptCacheSize) ?? 10
+        mlxPromptCacheSize = try c.decodeIfPresent(Int.self, forKey: .mlxPromptCacheSize) ?? 2
         mlxPromptCacheGB = try c.decodeIfPresent(Int.self, forKey: .mlxPromptCacheGB) ?? 1
         toolsEnabled = try c.decodeIfPresent(Bool.self, forKey: .toolsEnabled) ?? false
         let decodedBrowserFlag = try c.decodeIfPresent(Bool.self, forKey: .browserToolsEnabled)

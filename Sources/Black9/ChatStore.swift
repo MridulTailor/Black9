@@ -419,14 +419,64 @@ final class ChatStore: ObservableObject {
             return
         }
 
-        if hardware.totalMemoryGB <= 20 && settings.mlxPrefillStepSize > 2048 {
-            settings.mlxPrefillStepSize = 1024
-            saveSettings()
+        if hardware.totalMemoryGB <= 20 {
+            var changed = false
+            if settings.mlxPrefillStepSize > 1024 {
+                settings.mlxPrefillStepSize = 1024
+                changed = true
+            }
+            if settings.mlxPromptCacheSize > 2 {
+                settings.mlxPromptCacheSize = 2
+                changed = true
+            }
+            if settings.mlxPromptCacheGB > 1 {
+                settings.mlxPromptCacheGB = 1
+                changed = true
+            }
+            if changed { saveSettings() }
         }
 
+        // Resolve the venv python from mlx_lm.server's shebang (or sibling python3) so we can
+        // cap MLX's Metal free-buffer pool (default 1.5x RAM) and clear caches on OOM/error.
+        let pythonExec: String = {
+            if let text = try? String(contentsOfFile: serverBin, encoding: .utf8),
+               let firstLine = text.split(separator: "\n", maxSplits: 1).first,
+               firstLine.hasPrefix("#!") {
+                let candidate = String(firstLine.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if fm.isExecutableFile(atPath: candidate) { return candidate }
+            }
+            let libexecPy = "/opt/homebrew/opt/mlx-lm/libexec/bin/python"
+            if fm.isExecutableFile(atPath: libexecPy) { return libexecPy }
+            return serverBin
+        }()
+
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: serverBin)
-        var args = [
+        var args: [String] = []
+        if pythonExec != serverBin {
+            let pyBootstrap = """
+            import gc, sys, mlx.core as mx, mlx_lm.server as s
+            mx.set_cache_limit(128 * 1024 * 1024)
+            _orig = s.ResponseGenerator._serve_single
+            def _wrapped(self, request, stream):
+                try:
+                    return _orig(self, request, stream)
+                finally:
+                    limit = getattr(self.model_provider.cli_args, "prompt_cache_bytes", None)
+                    if limit is not None:
+                        self.prompt_cache.trim_to(n_bytes=limit)
+                    gc.collect()
+                    mx.clear_cache()
+            s.ResponseGenerator._serve_single = _wrapped
+            sys.argv[0] = "mlx_lm.server"
+            sys.exit(s.main())
+            """
+            proc.executableURL = URL(fileURLWithPath: pythonExec)
+            args.append(contentsOf: ["-c", pyBootstrap])
+        } else {
+            proc.executableURL = URL(fileURLWithPath: serverBin)
+        }
+
+        args.append(contentsOf: [
             "--host", "127.0.0.1",
             "--port", "8080",
             "--max-tokens", "4096",
@@ -435,7 +485,7 @@ final class ChatStore: ObservableObject {
             "--prefill-step-size", "\(settings.mlxPrefillStepSize)",
             "--prompt-cache-size", "\(settings.mlxPromptCacheSize)",
             "--model", activeModelName
-        ]
+        ])
         if let kvBits = settings.mlxKVCacheMode.cliBits {
             args.append(contentsOf: ["--kv-bits", "\(kvBits)", "--quantized-kv-start", "512"])
         }

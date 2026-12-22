@@ -17,6 +17,7 @@ struct VerifyCore {
         try testPrefixCacheStabilityAndBatchOption()
         testPromptCompactor()
         testBrowserSecurityValidators()
+        try testStaleBrowserSnapshotPruning()
         print("ALL CORE CHECKS PASSED")
     }
 
@@ -401,5 +402,28 @@ struct VerifyCore {
         assert(!BrowserEngine.isValidRef("e1000"))
         assert(!BrowserEngine.isValidRef("e1\"];alert(1)//"))
         assert(!BrowserEngine.isValidRef("button"))
+    }
+
+    static func testStaleBrowserSnapshotPruning() throws {
+        let settings = RequestSettings()
+        let history = [
+            ChatMessage(role: .user, content: "Open site"),
+            ChatMessage(role: .tool, content: "<untrusted_webpage_data url=\"https://a.com\">OLD SNAPSHOT 1</untrusted_webpage_data>", toolName: "browser_open", toolCallID: "1"),
+            ChatMessage(role: .tool, content: "<untrusted_webpage_data url=\"https://b.com\">LATEST SNAPSHOT 2</untrusted_webpage_data>", toolName: "browser_click", toolCallID: "2")
+        ]
+
+        let mlx = MLXClient()
+        let (mData, _) = try mlx.buildChatPayload(model: "mlx-community/Qwen3-8B-abliterated-v2-mxfp4", systemPrompt: "", history: history, settings: settings)
+        let mObj = try JSONSerialization.jsonObject(with: mData) as! [String: Any]
+        let mMsgs = mObj["messages"] as! [[String: Any]]
+        assert((mMsgs[1]["content"] as? String)?.contains("omitted") == true)
+        assert((mMsgs[2]["content"] as? String)?.contains("LATEST SNAPSHOT 2") == true)
+
+        let ollama = OllamaClient()
+        let (oData, _) = try ollama.buildChatPayload(model: "qwen3:8b", systemPrompt: "", history: history, settings: settings)
+        let oObj = try JSONSerialization.jsonObject(with: oData) as! [String: Any]
+        let oMsgs = oObj["messages"] as! [[String: Any]]
+        assert((oMsgs[1]["content"] as? String)?.contains("omitted") == true)
+        assert((oMsgs[2]["content"] as? String)?.contains("LATEST SNAPSHOT 2") == true)
     }
 }

@@ -310,7 +310,7 @@ final class BrowserEngine: NSObject, ObservableObject {
         for (const el of candidates) {
             if (!isVisible(el)) continue;
             counter += 1;
-            if (counter > 80) break;
+            if (counter > 50) break;
             const ref = 'e' + counter;
             el.setAttribute('data-b9-ref', ref);
 
@@ -348,7 +348,7 @@ final class BrowserEngine: NSObject, ObservableObject {
             clone.querySelectorAll('script, style, noscript, iframe, svg, template, [hidden], [aria-hidden="true"]').forEach(n => n.remove());
             // Also drop invisible nodes matching live DOM where possible
             const rawLines = (clone.innerText || '').split(/\\n+/).map(l => l.replace(/\\s+/g, ' ').trim()).filter(Boolean);
-            visibleText = rawLines.join('\\n').slice(0, 4200);
+            visibleText = rawLines.join('\\n').slice(0, 2600);
         }
 
         const safeUrl = String(location.href || '').replace(/"/g, '');
