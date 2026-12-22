@@ -656,7 +656,7 @@ final class ChatStore: ObservableObject {
             var collectedTools: [ToolCallRecord] = []
             var pendingMetrics: InferenceMetrics? = nil
             var lastFlushNs: UInt64 = 0
-            let flushIntervalNs: UInt64 = 20_000_000
+            let flushIntervalNs: UInt64 = 40_000_000
 
             let updateHandler: @Sendable (StreamChunkUpdate) async -> Void = { update in
                 await MainActor.run {
@@ -679,7 +679,7 @@ final class ChatStore: ObservableObject {
                         pendingThinking = ""
                         lastFlushNs = now
 
-                        self.updateAssistantMessage(threadID: threadID, messageID: assistantID) { msg in
+                        self.updateAssistantMessage(threadID: threadID, messageID: assistantID, touchTimestamp: false) { msg in
                             if !contentToFlush.isEmpty { msg.content.append(contentToFlush) }
                             if !thinkingToFlush.isEmpty { msg.thinking.append(thinkingToFlush) }
                             if !toolsSnapshot.isEmpty { msg.toolCalls = toolsSnapshot }
@@ -714,7 +714,7 @@ final class ChatStore: ObservableObject {
 
                 if !collectedTools.isEmpty && round < self.maxToolRounds {
                     if self.settings.toolRequireApproval {
-                        self.updateAssistantMessage(threadID: threadID, messageID: assistantID) { msg in
+                        self.updateAssistantMessage(threadID: threadID, messageID: assistantID, touchTimestamp: false) { msg in
                             for i in msg.toolCalls.indices {
                                 msg.toolCalls[i].status = .awaitingApproval
                             }
@@ -812,11 +812,13 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    private func updateAssistantMessage(threadID: UUID, messageID: UUID, mutate: (inout ChatMessage) -> Void) {
+    private func updateAssistantMessage(threadID: UUID, messageID: UUID, touchTimestamp: Bool = true, mutate: (inout ChatMessage) -> Void) {
         guard let tIdx = threads.firstIndex(where: { $0.id == threadID }) else { return }
         guard let mIdx = threads[tIdx].messages.firstIndex(where: { $0.id == messageID }) else { return }
         mutate(&threads[tIdx].messages[mIdx])
-        threads[tIdx].updatedAt = Date()
+        if touchTimestamp {
+            threads[tIdx].updatedAt = Date()
+        }
     }
 
     // MARK: - Persistence

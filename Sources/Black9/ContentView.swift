@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var showHardwareGuide: Bool = false
     @State private var showCommandPalette: Bool = false
     @State private var showContextPopover: Bool = false
+    @State private var showReasoningPopover: Bool = false
     @State private var showStatusPopover: Bool = false
     @State private var renamingThreadID: UUID? = nil
     @State private var renameText: String = ""
@@ -1057,21 +1058,9 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .help("Toggle built-in open-source tools")
 
-                // Reasoning pill
-                Menu {
-                    ForEach(ThinkMode.allCases) { mode in
-                        Button {
-                            store.settings.thinkMode = mode
-                            store.saveSettings()
-                        } label: {
-                            HStack {
-                                Text(mode.label.replacingOccurrences(of: "Think:", with: "Reasoning:"))
-                                if store.settings.thinkMode == mode {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
+                // Reasoning pill (popover instead of modal NSMenu so streaming never blocks UI)
+                Button {
+                    showReasoningPopover.toggle()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "brain")
@@ -1085,8 +1074,10 @@ struct ContentView: View {
                     .foregroundStyle(store.settings.thinkMode != .off ? Color.purple : Color.secondary)
                     .clipShape(Capsule())
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .buttonStyle(.plain)
+                .popover(isPresented: $showReasoningPopover) {
+                    reasoningPopoverView
+                }
                 .help("Controls model reasoning tokens")
 
                 // Context & Residency pill (Ollama)
@@ -1207,6 +1198,43 @@ struct ContentView: View {
             radius: 14,
             y: 4
         )
+    }
+
+    private var reasoningPopoverView: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Reasoning")
+                .font(.subheadline.weight(.semibold))
+                .padding(.bottom, 2)
+
+            ForEach(ThinkMode.allCases) { mode in
+                Button {
+                    store.settings.thinkMode = mode
+                    store.saveSettings()
+                    showReasoningPopover = false
+                } label: {
+                    HStack {
+                        Text(mode.label.replacingOccurrences(of: "Think:", with: "Reasoning:"))
+                            .font(.caption)
+                        Spacer()
+                        if store.settings.thinkMode == mode {
+                            Image(systemName: "checkmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(store.settings.thinkMode == mode ? Color.accentColor.opacity(0.12) : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .frame(width: 210)
     }
 
     private var contextPopoverView: some View {
@@ -1459,28 +1487,42 @@ private struct MessageBubbleView: View {
                 // Craft / ChatGPT Mac editorial assistant turn: crisp prose directly on canvas
                 VStack(alignment: .leading, spacing: 10) {
                     if !message.thinking.isEmpty {
-                        DisclosureGroup(isExpanded: $showThinking) {
-                            Text(message.thinking)
-                                .font(.system(size: 12, design: .monospaced))
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button {
+                                showThinking.toggle()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "brain")
+                                        .font(.caption2)
+                                    Text(isGenerating && isLastAssistant && message.content.isEmpty
+                                         ? "Reasoning... (\(message.thinking.count) chars)"
+                                         : "Reasoning (\(message.thinking.count) chars)")
+                                        .font(.caption.weight(.medium))
+                                    Spacer()
+                                    Image(systemName: showThinking ? "chevron.up" : "chevron.down")
+                                        .font(.caption2)
+                                }
                                 .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if showThinking {
+                                ScrollView {
+                                    Text(message.thinking)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .frame(maxHeight: 260)
                                 .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(Color.primary.opacity(0.04))
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "brain")
-                                    .font(.caption2)
-                                Text(isGenerating && isLastAssistant && message.content.isEmpty
-                                     ? "Reasoning... (\(message.thinking.count) chars)"
-                                     : "Reasoning (\(message.thinking.count) chars)")
-                                    .font(.caption.weight(.medium))
                             }
-                            .foregroundStyle(.secondary)
                         }
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 7)
                         .background(Color.primary.opacity(0.035))
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
