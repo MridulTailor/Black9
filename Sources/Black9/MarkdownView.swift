@@ -919,10 +919,141 @@ private struct MarkdownTableView: View {
     }
 }
 
+enum CodeSyntaxHighlighter {
+    private static let keywords: Set<String> = [
+        "actor", "and", "as", "async", "await", "break", "case", "catch", "class",
+        "const", "continue", "def", "default", "defer", "do", "elif", "else", "enum",
+        "export", "extension", "false", "fileprivate", "final", "for", "from", "func",
+        "function", "guard", "if", "impl", "import", "in", "init", "interface", "internal",
+        "is", "lambda", "let", "match", "mut", "nil", "none", "None", "not", "null", "or",
+        "override", "private", "protocol", "pub", "public", "raise", "repeat", "return",
+        "self", "Self", "static", "struct", "super", "switch", "throw", "throws", "true",
+        "True", "False", "try", "type", "typealias", "undefined", "var", "where", "while",
+        "with", "yield", "SELECT", "FROM", "WHERE", "INSERT", "INTO", "UPDATE", "DELETE"
+    ]
+
+    private static let hashCommentLanguages: Set<String> = [
+        "py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "toml", "rb", "ruby", "r", "conf"
+    ]
+
+    /// Single-pass O(n) lightweight syntax colorizer that preserves exact source text.
+    static func highlight(code: String, language: String) -> AttributedString {
+        var result = AttributedString(code)
+        guard !code.isEmpty else { return result }
+
+        let lang = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let allowHashComments = hashCommentLanguages.contains(lang) || lang.isEmpty
+        var idx = code.startIndex
+
+        func apply(_ color: Color, from start: String.Index, to end: String.Index) {
+            guard start < end,
+                  let attrStart = AttributedString.Index(start, within: result),
+                  let attrEnd = AttributedString.Index(end, within: result),
+                  attrStart < attrEnd else { return }
+            result[attrStart..<attrEnd].foregroundColor = color
+        }
+
+        while idx < code.endIndex {
+            let ch = code[idx]
+
+            // Line comments: // ... or # ...
+            if ch == "/", code.index(after: idx) < code.endIndex, code[code.index(after: idx)] == "/" {
+                let end = code[idx...].firstIndex(of: "\n") ?? code.endIndex
+                apply(.secondary, from: idx, to: end)
+                idx = end
+                continue
+            }
+            if ch == "#", allowHashComments {
+                let end = code[idx...].firstIndex(of: "\n") ?? code.endIndex
+                apply(.secondary, from: idx, to: end)
+                idx = end
+                continue
+            }
+
+            // Block comments: /* ... */
+            if ch == "/", code.index(after: idx) < code.endIndex, code[code.index(after: idx)] == "*" {
+                let searchFrom = code.index(idx, offsetBy: 2)
+                let end: String.Index
+                if let closeRange = code[searchFrom...].range(of: "*/") {
+                    end = closeRange.upperBound
+                } else {
+                    end = code.endIndex
+                }
+                apply(.secondary, from: idx, to: end)
+                idx = end
+                continue
+            }
+
+            // String literals: "..." or '...'
+            if ch == "\"" || ch == "'" {
+                let quote = ch
+                var cur = code.index(after: idx)
+                var escaped = false
+                while cur < code.endIndex {
+                    let c = code[cur]
+                    cur = code.index(after: cur)
+                    if escaped {
+                        escaped = false
+                    } else if c == "\\" {
+                        escaped = true
+                    } else if c == quote || c == "\n" {
+                        break
+                    }
+                }
+                apply(.orange, from: idx, to: cur)
+                idx = cur
+                continue
+            }
+
+            // Numbers
+            if ch.isNumber {
+                var cur = code.index(after: idx)
+                while cur < code.endIndex {
+                    let c = code[cur]
+                    if c.isNumber || c == "." || c == "_" || c == "x" || c == "X" || ("a"..."f").contains(c) || ("A"..."F").contains(c) {
+                        cur = code.index(after: cur)
+                    } else {
+                        break
+                    }
+                }
+                apply(.cyan, from: idx, to: cur)
+                idx = cur
+                continue
+            }
+
+            // Identifiers & keywords
+            if ch.isLetter || ch == "_" || ch == "@" {
+                var cur = code.index(after: idx)
+                while cur < code.endIndex {
+                    let c = code[cur]
+                    if c.isLetter || c.isNumber || c == "_" {
+                        cur = code.index(after: cur)
+                    } else {
+                        break
+                    }
+                }
+                let word = String(code[idx..<cur])
+                if ch == "@" || keywords.contains(word) {
+                    apply(.pink, from: idx, to: cur)
+                } else if let first = word.first, first.isUppercase {
+                    apply(.teal, from: idx, to: cur)
+                }
+                idx = cur
+                continue
+            }
+
+            idx = code.index(after: idx)
+        }
+
+        return result
+    }
+}
+
 private struct CodeBlockView: View {
     let language: String
     let code: String
     @State private var copied = false
+    @State private var isHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -944,13 +1075,14 @@ private struct CodeBlockView: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(copied ? .green : .secondary)
+                .opacity(isHovered || copied ? 1 : 0.25)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.06))
+            .background(Color.primary.opacity(0.055))
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(code)
+                Text(CodeSyntaxHighlighter.highlight(code: code, language: language))
                     .font(.system(size: 12.5, design: .monospaced))
                     .textSelection(.enabled)
                     .padding(10)
@@ -958,10 +1090,15 @@ private struct CodeBlockView: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor).opacity(0.65))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(Color.primary.opacity(0.1), lineWidth: 1)
         )
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.14)) {
+                isHovered = hovering
+            }
+        }
     }
 }

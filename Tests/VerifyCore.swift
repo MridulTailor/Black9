@@ -13,6 +13,7 @@ struct VerifyCore {
         try testToolSchemasAndSecurity()
         testMathRendering()
         try testThemePersistence()
+        testSyntaxHighlighting()
         print("ALL CORE CHECKS PASSED")
     }
 
@@ -298,5 +299,26 @@ struct VerifyCore {
         assert(AppTheme.white.colorScheme == .light)
         assert(AppTheme.black.colorScheme == .dark)
         assert(AppTheme.system.colorScheme == nil)
+    }
+
+    static func testSyntaxHighlighting() {
+        let swiftSample = """
+        // Comment
+        func greet(name: String) -> Int {
+            let count = 42
+            return count // "ignored"
+        }
+        """
+        let highlighted = CodeSyntaxHighlighter.highlight(code: swiftSample, language: "swift")
+        assert(String(highlighted.characters) == swiftSample)
+        assert(highlighted.runs.count > 1, "Expected styled token runs")
+
+        let pySample = "# note\ndef run():\n    return 'ok'\n"
+        let pyHighlighted = CodeSyntaxHighlighter.highlight(code: pySample, language: "python")
+        assert(String(pyHighlighted.characters) == pySample)
+
+        let unterminated = "let x = \"streaming..."
+        let streamHighlighted = CodeSyntaxHighlighter.highlight(code: unterminated, language: "swift")
+        assert(String(streamHighlighted.characters) == unterminated)
     }
 }

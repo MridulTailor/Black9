@@ -14,6 +14,57 @@ struct ContentView: View {
     @State private var renamingThreadID: UUID? = nil
     @State private var renameText: String = ""
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var isAtBottom: Bool = true
+    @State private var scrollToBottomTrigger: Int = 0
+    @State private var inspectorBeforeFocus: Bool = false
+    @State private var selectedSlashIndex: Int = 0
+
+    private var isFocusMode: Bool {
+        sidebarVisibility == .detailOnly && !showInspector
+    }
+
+    private func toggleFocusMode() {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            if isFocusMode {
+                sidebarVisibility = .automatic
+                showInspector = inspectorBeforeFocus
+            } else {
+                inspectorBeforeFocus = showInspector
+                sidebarVisibility = .detailOnly
+                showInspector = false
+            }
+        }
+    }
+
+    private struct ThreadTimeSection: Identifiable {
+        let title: String
+        let threads: [ChatThread]
+        var id: String { title }
+    }
+
+    private var groupedFilteredThreads: [ThreadTimeSection] {
+        let cal = Calendar.current
+        let weekCutoff = cal.date(byAdding: .day, value: -7, to: cal.startOfDay(for: Date())) ?? .distantPast
+        var today: [ChatThread] = []
+        var previous7Days: [ChatThread] = []
+        var older: [ChatThread] = []
+
+        for thread in filteredThreads {
+            if cal.isDateInToday(thread.updatedAt) {
+                today.append(thread)
+            } else if thread.updatedAt >= weekCutoff {
+                previous7Days.append(thread)
+            } else {
+                older.append(thread)
+            }
+        }
+
+        var sections: [ThreadTimeSection] = []
+        if !today.isEmpty { sections.append(ThreadTimeSection(title: "Today", threads: today)) }
+        if !previous7Days.isEmpty { sections.append(ThreadTimeSection(title: "Previous 7 Days", threads: previous7Days)) }
+        if !older.isEmpty { sections.append(ThreadTimeSection(title: "Older", threads: older)) }
+        return sections
+    }
 
     private var filteredThreads: [ChatThread] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -120,6 +171,17 @@ struct ContentView: View {
                     .help("Switch appearance (System / White / Black)")
 
                     Button {
+                        toggleFocusMode()
+                    } label: {
+                        Label(
+                            isFocusMode ? "Exit Focus" : "Focus Mode",
+                            systemImage: isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                        )
+                    }
+                    .keyboardShortcut("\\", modifiers: .command)
+                    .help(isFocusMode ? "Exit Focus Mode (⌘\\)" : "Focus Mode (⌘\\)")
+
+                    Button {
                         withAnimation(.easeInOut(duration: 0.16)) {
                             showInspector.toggle()
                         }
@@ -137,7 +199,9 @@ struct ContentView: View {
                     isPresented: $showCommandPalette,
                     showInspector: $showInspector,
                     showHardwareGuide: $showHardwareGuide,
-                    showSystemPrompt: $showSystemPrompt
+                    showSystemPrompt: $showSystemPrompt,
+                    isFocusMode: isFocusMode,
+                    onToggleFocusMode: toggleFocusMode
                 )
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
@@ -149,8 +213,9 @@ struct ContentView: View {
     private var sidebarView: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Black9")
-                    .font(.system(size: 14, weight: .semibold))
+                Text("Chats")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
                 Spacer()
                 Button {
                     store.createNewThread()
@@ -196,18 +261,27 @@ struct ContentView: View {
             .padding(.bottom, 8)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(filteredThreads) { thread in
-                        SidebarThreadRow(
-                            thread: thread,
-                            isSelected: store.selectedThreadID == thread.id,
-                            onSelect: { store.selectedThreadID = thread.id },
-                            onRename: {
-                                renameText = thread.title
-                                renamingThreadID = thread.id
-                            },
-                            onDelete: { store.deleteThread(thread.id) }
-                        )
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(groupedFilteredThreads.enumerated()), id: \.element.id) { idx, section in
+                        Text(section.title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.top, idx == 0 ? 2 : 10)
+                            .padding(.bottom, 2)
+
+                        ForEach(section.threads) { thread in
+                            SidebarThreadRow(
+                                thread: thread,
+                                isSelected: store.selectedThreadID == thread.id,
+                                onSelect: { store.selectedThreadID = thread.id },
+                                onRename: {
+                                    renameText = thread.title
+                                    renamingThreadID = thread.id
+                                },
+                                onDelete: { store.deleteThread(thread.id) }
+                            )
+                        }
                     }
                 }
                 .padding(.horizontal, 8)
@@ -462,11 +536,40 @@ struct ContentView: View {
                 systemPromptEditor(currentValue: thread.systemPrompt)
             }
 
-            messageFeed
+            ZStack(alignment: .bottom) {
+                messageFeed
+
+                if !isAtBottom,
+                   let visibleCount = store.currentThread?.messages.filter({ $0.role != .tool }).count,
+                   visibleCount > 0 {
+                    Button {
+                        isAtBottom = true
+                        scrollToBottomTrigger += 1
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 30, height: 30)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.primary.opacity(0.14), lineWidth: 0.75)
+                            )
+                            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 10)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    .help("Jump to bottom")
+                }
+            }
 
             VStack(spacing: 8) {
                 if let pendingMsg = pendingApprovalMessage, let tid = store.selectedThreadID {
                     stickyToolApprovalBar(threadID: tid, message: pendingMsg)
+                }
+                if !store.isGenerating && !matchingSlashCommands.isEmpty {
+                    slashCommandMenu
                 }
                 composerView
             }
@@ -624,12 +727,18 @@ struct ContentView: View {
                                 isLastAssistant: msg.id == visibleMessages.last?.id && msg.role == .assistant,
                                 isGenerating: store.isGenerating,
                                 theme: store.settings.theme,
-                                onRegenerate: { store.regenerateLast() }
+                                onRegenerate: { store.regenerateLast() },
+                                onEdit: { content in draftPrompt = content }
                             )
                             .id(msg.id)
                         }
                     }
-                    Color.clear.frame(height: 1).id("BOTTOM_ANCHOR")
+                    Color.clear
+                        .frame(height: 4)
+                        .id("BOTTOM_ANCHOR")
+                        .onScrollVisibilityChange(threshold: 0.01) { visible in
+                            isAtBottom = visible
+                        }
                 }
                 .frame(maxWidth: 760, alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -638,13 +747,21 @@ struct ContentView: View {
             }
             .id(store.selectedThreadID)
             .defaultScrollAnchor(.bottom)
+            .onChange(of: store.selectedThreadID) { _, _ in
+                isAtBottom = true
+            }
             .onChange(of: store.currentThread?.messages.last?.content) { _, _ in
-                if store.isGenerating {
+                if store.isGenerating && isAtBottom {
                     proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                 }
             }
             .onChange(of: store.currentThread?.messages.count) { _, _ in
-                if store.isGenerating {
+                if store.isGenerating && isAtBottom {
+                    proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                }
+            }
+            .onChange(of: scrollToBottomTrigger) { _, _ in
+                withAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                 }
             }
@@ -663,13 +780,9 @@ struct ContentView: View {
                     .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
             }
 
-            VStack(spacing: 5) {
-                Text("Black9")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                Text("\(store.settings.backend.label) · \(store.activeModelName.isEmpty ? "Select a model above" : store.activeModelName)")
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
+            Text("\(store.settings.backend.label) · \(store.activeModelName.isEmpty ? "Select a model above" : store.activeModelName)")
+                .font(.system(size: 12.5, design: .monospaced))
+                .foregroundStyle(.secondary)
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 starterCard(
@@ -733,15 +846,138 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Quick Slash Commands
+
+    private struct SlashCommand: Identifiable {
+        let command: String
+        let title: String
+        let icon: String
+        let run: () -> Void
+        var id: String { command }
+    }
+
+    private var allSlashCommands: [SlashCommand] {
+        [
+            SlashCommand(command: "/new", title: "New Chat (⌘N)", icon: "square.and.pencil") {
+                store.createNewThread()
+            },
+            SlashCommand(command: "/clear", title: "Clear Current Chat", icon: "trash") {
+                store.clearCurrentThread()
+            },
+            SlashCommand(
+                command: "/tools",
+                title: store.settings.toolsEnabled ? "Disable Tools" : "Enable Tools",
+                icon: "wrench.and.screwdriver"
+            ) {
+                store.settings.toolsEnabled.toggle()
+                store.saveSettings()
+            },
+            SlashCommand(command: "/think", title: "Cycle Reasoning Mode", icon: "brain") {
+                let all = ThinkMode.allCases
+                if let idx = all.firstIndex(of: store.settings.thinkMode) {
+                    store.settings.thinkMode = all[(idx + 1) % all.count]
+                    store.saveSettings()
+                }
+            },
+            SlashCommand(command: "/mlx", title: "Switch Engine to Apple MLX", icon: "cpu") {
+                store.switchBackend(.mlx)
+            },
+            SlashCommand(command: "/ollama", title: "Switch Engine to Ollama", icon: "server.rack") {
+                store.switchBackend(.ollama)
+            },
+            SlashCommand(command: "/black", title: "Pure Black Theme", icon: "moon.fill") {
+                store.settings.theme = .black
+                store.saveSettings()
+            },
+            SlashCommand(command: "/white", title: "White Light Theme", icon: "sun.max.fill") {
+                store.settings.theme = .white
+                store.saveSettings()
+            },
+            SlashCommand(command: "/system", title: "System Appearance", icon: "circle.lefthalf.filled") {
+                store.settings.theme = .system
+                store.saveSettings()
+            },
+            SlashCommand(command: "/guide", title: "Hardware & Speed Guide", icon: "gauge.with.dots.needle.67percent") {
+                showHardwareGuide = true
+            },
+            SlashCommand(
+                command: "/focus",
+                title: isFocusMode ? "Exit Focus Mode (⌘\\)" : "Focus Mode (⌘\\)",
+                icon: "arrow.up.left.and.arrow.down.right"
+            ) {
+                toggleFocusMode()
+            }
+        ]
+    }
+
+    private var matchingSlashCommands: [SlashCommand] {
+        guard draftPrompt.hasPrefix("/"), !draftPrompt.contains("\n") else { return [] }
+        let query = draftPrompt.trimmingCharacters(in: .whitespaces).lowercased()
+        if query == "/" { return allSlashCommands }
+        return allSlashCommands.filter {
+            $0.command.lowercased().hasPrefix(query) || $0.title.localizedCaseInsensitiveContains(String(query.dropFirst()))
+        }
+    }
+
+    private var slashCommandMenu: some View {
+        let items = matchingSlashCommands
+        let safeIdx = min(selectedSlashIndex, max(0, items.count - 1))
+        return VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                Button {
+                    executeSlashCommand(item)
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 18)
+                        Text(item.command)
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        Text(item.title)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(idx == safeIdx ? Color.accentColor.opacity(0.15) : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(6)
+        .background(composerCardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.12), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(store.settings.theme == .white ? 0.08 : 0.3), radius: 12, y: 4)
+    }
+
+    private func executeSlashCommand(_ item: SlashCommand) {
+        draftPrompt = ""
+        selectedSlashIndex = 0
+        item.run()
+    }
+
     // MARK: - Floating Composer (ChatGPT Mac + Craft + Raycast)
 
     private var composerView: some View {
         let estimatedTokens = max(0, draftPrompt.count / 4)
         let placeholderText = store.activeModelName.isEmpty
-            ? "Message Black9..."
+            ? "Ask anything..."
             : "Message \(store.activeModelName)..."
 
         return VStack(spacing: 0) {
+            if store.isGenerating {
+                StreamingShimmerBar()
+            }
+
             ZStack(alignment: .topLeading) {
                 if draftPrompt.isEmpty {
                     Text(placeholderText)
@@ -760,7 +996,31 @@ struct ContentView: View {
                     .padding(.horizontal, 11)
                     .padding(.top, 11)
                     .padding(.bottom, 4)
+                    .onChange(of: draftPrompt) { _, _ in
+                        selectedSlashIndex = 0
+                    }
                     .onKeyPress(phases: .down) { press in
+                        let slashItems = matchingSlashCommands
+                        if !store.isGenerating && !slashItems.isEmpty {
+                            if press.key == .upArrow {
+                                selectedSlashIndex = max(0, selectedSlashIndex - 1)
+                                return .handled
+                            }
+                            if press.key == .downArrow {
+                                selectedSlashIndex = min(slashItems.count - 1, selectedSlashIndex + 1)
+                                return .handled
+                            }
+                            if press.key == .escape {
+                                draftPrompt = ""
+                                return .handled
+                            }
+                            if press.key == .return && !press.modifiers.contains(.shift) {
+                                let idx = min(selectedSlashIndex, slashItems.count - 1)
+                                executeSlashCommand(slashItems[idx])
+                                return .handled
+                            }
+                        }
+
                         if press.key == .return {
                             if press.modifiers.contains(.command) {
                                 submitDraft()
@@ -997,8 +1257,17 @@ struct ContentView: View {
 
     private func submitDraft() {
         let text = draftPrompt
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if let match = allSlashCommands.first(where: { $0.command.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            executeSlashCommand(match)
+            return
+        }
+
         draftPrompt = ""
+        isAtBottom = true
+        scrollToBottomTrigger += 1
         store.sendPrompt(text)
     }
 }
@@ -1102,34 +1371,89 @@ private struct SidebarThreadRow: View {
 
 // MARK: - Message Bubble & Tool Cards
 
+private struct StreamingShimmerBar: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
+            GeometryReader { geo in
+                let width = geo.size.width
+                let offset = (progress * 1.8 - 0.4) * width
+                ZStack(alignment: .leading) {
+                    Color.primary.opacity(0.06)
+                    LinearGradient(
+                        colors: [.clear, Color.accentColor.opacity(0.85), Color.cyan.opacity(0.7), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: max(60, width * 0.38))
+                    .offset(x: offset)
+                }
+            }
+        }
+        .frame(height: 1.5)
+        .clipped()
+    }
+}
+
 private struct MessageBubbleView: View {
     let message: ChatMessage
     let isLastAssistant: Bool
     let isGenerating: Bool
     let theme: AppTheme
     let onRegenerate: () -> Void
+    let onEdit: (String) -> Void
 
     @State private var showThinking = false
     @State private var copied = false
+    @State private var isHovered = false
 
     var body: some View {
         VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 8) {
             if message.role == .user {
-                HStack {
-                    Spacer(minLength: 90)
-                    Text(message.content)
-                        .font(.system(size: 13.5))
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color.accentColor.opacity(theme == .white ? 0.14 : 0.22))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .stroke(Color.accentColor.opacity(0.22), lineWidth: 0.5)
-                        )
+                VStack(alignment: .trailing, spacing: 4) {
+                    HStack {
+                        Spacer(minLength: 90)
+                        Text(message.content)
+                            .font(.system(size: 13.5))
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .fill(Color.accentColor.opacity(theme == .white ? 0.14 : 0.22))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(Color.accentColor.opacity(0.22), lineWidth: 0.5)
+                            )
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(message.content, forType: .string)
+                            copied = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+                        } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(copied ? .green : .secondary)
+                        .help("Copy prompt")
+
+                        Button {
+                            onEdit(message.content)
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help("Copy to composer to edit & resend")
+                    }
+                    .padding(.trailing, 4)
+                    .opacity(isHovered || copied ? 1 : 0)
                 }
             } else {
                 // Craft / ChatGPT Mac editorial assistant turn: crisp prose directly on canvas
@@ -1207,6 +1531,7 @@ private struct MessageBubbleView: View {
                                 }
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(copied ? .green : .secondary)
+                                .opacity(isHovered || copied ? 1 : 0.28)
                                 .help("Copy response")
                             }
                             if isLastAssistant && !isGenerating {
@@ -1218,6 +1543,7 @@ private struct MessageBubbleView: View {
                                 }
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(.secondary)
+                                .opacity(isHovered ? 1 : 0.28)
                                 .help("Regenerate")
                             }
                         }
@@ -1225,6 +1551,11 @@ private struct MessageBubbleView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.14)) {
+                isHovered = hovering
             }
         }
     }

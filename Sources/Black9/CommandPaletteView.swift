@@ -17,6 +17,8 @@ struct CommandPaletteView: View {
     @Binding var showInspector: Bool
     @Binding var showHardwareGuide: Bool
     @Binding var showSystemPrompt: Bool
+    let isFocusMode: Bool
+    let onToggleFocusMode: () -> Void
 
     @State private var query: String = ""
     @State private var selectedIndex: Int = 0
@@ -89,6 +91,16 @@ struct CommandPaletteView: View {
                 accent: .secondary
             ) {
                 withAnimation(.easeInOut(duration: 0.16)) { showInspector.toggle() }
+            },
+            PaletteAction(
+                id: "toggle-focus",
+                title: isFocusMode ? "Exit Focus Mode" : "Enter Focus Mode",
+                subtitle: "Hide sidebar and inspector for distraction-free reading",
+                icon: isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                shortcut: "⌘\\",
+                accent: .secondary
+            ) {
+                onToggleFocusMode()
             },
             PaletteAction(
                 id: "toggle-system",
