@@ -269,6 +269,10 @@ final class OllamaClient: Sendable {
         // Tracks inline <think>...</think> tags if a model emits them inside message.content
         var inlineThinkParser = InlineThinkParser()
         var receivedDone = false
+        var queuedContent = ""
+        var queuedThinking = ""
+        var lastEmitNs: UInt64 = 0
+        let emitIntervalNs: UInt64 = 45_000_000
 
         for try await line in bytes.lines {
             try Task.checkCancellation()
@@ -317,6 +321,8 @@ final class OllamaClient: Sendable {
 
             let now = DispatchTime.now().uptimeNanoseconds
             if (!contentDelta.isEmpty || !thinkingDelta.isEmpty) {
+                queuedContent.append(contentDelta)
+                queuedThinking.append(thinkingDelta)
                 streamedTokens += 1
                 if firstTokenEvalNs == nil {
                     firstTokenEvalNs = now
@@ -332,8 +338,8 @@ final class OllamaClient: Sendable {
 
             if isDone {
                 let flushed = inlineThinkParser.flush()
-                contentDelta += flushed.content
-                thinkingDelta += flushed.thinking
+                queuedContent += flushed.content
+                queuedThinking += flushed.thinking
 
                 var m = InferenceMetrics()
                 m.loadDurationNs = (json["load_duration"] as? NSNumber)?.int64Value ?? 0
@@ -346,7 +352,9 @@ final class OllamaClient: Sendable {
                     m.clientTTFTMs = Double(ttftNs - requestStart) / 1_000_000.0
                 }
                 metrics = m
-            } else if let startEval = firstTokenEvalNs, now > startEval, streamedTokens > 2 {
+            } else if (!queuedContent.isEmpty || !queuedThinking.isEmpty),
+                      (lastEmitNs == 0 || (now - lastEmitNs) >= emitIntervalNs),
+                      let startEval = firstTokenEvalNs, now > startEval, streamedTokens > 2 {
                 let elapsedSec = Double(now - startEval) / 1_000_000_000.0
                 if elapsedSec > 0.05 {
                     var m = InferenceMetrics()
@@ -358,10 +366,16 @@ final class OllamaClient: Sendable {
                 }
             }
 
-            if !contentDelta.isEmpty || !thinkingDelta.isEmpty || !parsedToolCalls.isEmpty || metrics != nil || isDone {
+            let shouldEmit = isDone || !parsedToolCalls.isEmpty || ((!queuedContent.isEmpty || !queuedThinking.isEmpty) && (lastEmitNs == 0 || (now - lastEmitNs) >= emitIntervalNs))
+            if shouldEmit {
+                let cOut = queuedContent
+                let tOut = queuedThinking
+                queuedContent = ""
+                queuedThinking = ""
+                lastEmitNs = now
                 await onUpdate(StreamChunkUpdate(
-                    contentDelta: contentDelta,
-                    thinkingDelta: thinkingDelta,
+                    contentDelta: cOut,
+                    thinkingDelta: tOut,
                     toolCalls: parsedToolCalls,
                     finalMetrics: metrics,
                     done: isDone

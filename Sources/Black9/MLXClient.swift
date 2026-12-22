@@ -319,6 +319,10 @@ final class MLXClient: Sendable {
         var inlineThinkParser = InlineThinkParser()
         var bufferedToolCalls: [Int: (id: String, name: String, args: String)] = [:]
         var receivedDone = false
+        var queuedContent = ""
+        var queuedThinking = ""
+        var lastEmitNs: UInt64 = 0
+        let emitIntervalNs: UInt64 = 45_000_000
 
         for try await rawLine in bytes.lines {
             try Task.checkCancellation()
@@ -339,6 +343,10 @@ final class MLXClient: Sendable {
             if payloadStr == "[DONE]" {
                 receivedDone = true
                 let flushed = inlineThinkParser.flush()
+                let totalContent = queuedContent + flushed.content
+                let totalThinking = queuedThinking + flushed.thinking
+                queuedContent = ""
+                queuedThinking = ""
                 let completedTools: [ToolCallRecord] = bufferedToolCalls
                     .sorted { $0.key < $1.key }
                     .compactMap { _, v in
@@ -355,9 +363,11 @@ final class MLXClient: Sendable {
                 let endNs = DispatchTime.now().uptimeNanoseconds
                 var metrics = InferenceMetrics()
                 metrics.totalDurationNs = Int64(endNs - requestStart)
+                if let prefillEnd = firstTokenEvalNs {
+                    metrics.promptEvalDurationNs = Int64(prefillEnd - requestStart)
+                }
                 if let ttftNs = firstContentNs ?? firstTokenEvalNs {
                     metrics.clientTTFTMs = Double(ttftNs - requestStart) / 1_000_000.0
-                    metrics.promptEvalDurationNs = Int64(ttftNs - requestStart)
                 }
                 if let startEval = firstTokenEvalNs, endNs > startEval {
                     let decodeNs = endNs - startEval
@@ -368,8 +378,8 @@ final class MLXClient: Sendable {
                     metrics.liveTokensPerSec = Double(outCount) / (Double(decodeNs) / 1_000_000_000.0)
                 }
                 await onUpdate(StreamChunkUpdate(
-                    contentDelta: flushed.content,
-                    thinkingDelta: flushed.thinking,
+                    contentDelta: totalContent,
+                    thinkingDelta: totalThinking,
                     toolCalls: completedTools,
                     finalMetrics: metrics,
                     done: true
@@ -425,6 +435,8 @@ final class MLXClient: Sendable {
 
             let now = DispatchTime.now().uptimeNanoseconds
             if !contentDelta.isEmpty || !thinkingDelta.isEmpty {
+                queuedContent.append(contentDelta)
+                queuedThinking.append(thinkingDelta)
                 streamedChunks += 1
                 if firstTokenEvalNs == nil {
                     firstTokenEvalNs = now
@@ -434,23 +446,28 @@ final class MLXClient: Sendable {
                 }
             }
 
-            var liveMetrics: InferenceMetrics? = nil
-            if let startEval = firstTokenEvalNs, now > startEval, streamedChunks > 2 {
-                let elapsedSec = Double(now - startEval) / 1_000_000_000.0
-                if elapsedSec > 0.05 {
-                    var m = InferenceMetrics()
-                    m.liveTokensPerSec = Double(streamedChunks) / elapsedSec
-                    if let ttftNs = firstContentNs ?? firstTokenEvalNs {
-                        m.clientTTFTMs = Double(ttftNs - requestStart) / 1_000_000.0
+            if (!queuedContent.isEmpty || !queuedThinking.isEmpty),
+               (lastEmitNs == 0 || (now - lastEmitNs) >= emitIntervalNs) {
+                var liveMetrics: InferenceMetrics? = nil
+                if let startEval = firstTokenEvalNs, now > startEval, streamedChunks > 2 {
+                    let elapsedSec = Double(now - startEval) / 1_000_000_000.0
+                    if elapsedSec > 0.05 {
+                        var m = InferenceMetrics()
+                        m.liveTokensPerSec = Double(streamedChunks) / elapsedSec
+                        if let ttftNs = firstContentNs ?? firstTokenEvalNs {
+                            m.clientTTFTMs = Double(ttftNs - requestStart) / 1_000_000.0
+                        }
+                        liveMetrics = m
                     }
-                    liveMetrics = m
                 }
-            }
-
-            if !contentDelta.isEmpty || !thinkingDelta.isEmpty || liveMetrics != nil {
+                let cOut = queuedContent
+                let tOut = queuedThinking
+                queuedContent = ""
+                queuedThinking = ""
+                lastEmitNs = now
                 await onUpdate(StreamChunkUpdate(
-                    contentDelta: contentDelta,
-                    thinkingDelta: thinkingDelta,
+                    contentDelta: cOut,
+                    thinkingDelta: tOut,
                     finalMetrics: liveMetrics,
                     done: false
                 ))

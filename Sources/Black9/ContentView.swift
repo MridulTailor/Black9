@@ -775,11 +775,8 @@ struct ContentView: View {
                         }
                     }
                     Color.clear
-                        .frame(height: 4)
+                        .frame(height: 1)
                         .id("BOTTOM_ANCHOR")
-                        .onScrollVisibilityChange(threshold: 0.01) { visible in
-                            isAtBottom = visible
-                        }
                 }
                 .frame(maxWidth: 760, alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -788,10 +785,22 @@ struct ContentView: View {
             }
             .id(store.selectedThreadID)
             .defaultScrollAnchor(.bottom)
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 48
+            } action: { _, nearBottom in
+                if isAtBottom != nearBottom {
+                    isAtBottom = nearBottom
+                }
+            }
             .onChange(of: store.selectedThreadID) { _, _ in
                 isAtBottom = true
             }
             .onChange(of: store.currentThread?.messages.last?.content) { _, _ in
+                if store.isGenerating && isAtBottom {
+                    proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                }
+            }
+            .onChange(of: store.currentThread?.messages.last?.thinking) { _, _ in
                 if store.isGenerating && isAtBottom {
                     proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                 }
@@ -1543,26 +1552,26 @@ private struct SidebarThreadRow: View {
 // MARK: - Message Bubble & Tool Cards
 
 private struct StreamingShimmerBar: View {
+    @State private var sweep = false
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-            let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
-            GeometryReader { geo in
-                let width = geo.size.width
-                let offset = (progress * 1.8 - 0.4) * width
-                ZStack(alignment: .leading) {
-                    Color.primary.opacity(0.06)
-                    LinearGradient(
-                        colors: [.clear, Color.accentColor.opacity(0.85), Color.cyan.opacity(0.7), .clear],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: max(60, width * 0.38))
-                    .offset(x: offset)
-                }
-            }
+        ZStack(alignment: .leading) {
+            Color.primary.opacity(0.06)
+            LinearGradient(
+                colors: [.clear, Color.accentColor.opacity(0.85), Color.cyan.opacity(0.7), .clear],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(width: 220)
+            .offset(x: sweep ? 820 : -240)
         }
         .frame(height: 1.5)
         .clipped()
+        .onAppear {
+            withAnimation(.linear(duration: 1.25).repeatForever(autoreverses: false)) {
+                sweep = true
+            }
+        }
     }
 }
 
@@ -1654,8 +1663,13 @@ private struct MessageBubbleView: View {
                                 showThinking.toggle()
                             } label: {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "brain")
-                                        .font(.caption2)
+                                    if isGenerating && isLastAssistant && message.content.isEmpty {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "brain")
+                                            .font(.caption2)
+                                    }
                                     Text(isGenerating && isLastAssistant && message.content.isEmpty
                                          ? "Reasoning... (\(message.thinking.count) chars)"
                                          : "Reasoning (\(message.thinking.count) chars)")
