@@ -157,7 +157,7 @@ final class MLXClient: Sendable {
         history: [ChatMessage],
         settings: RequestSettings
     ) throws -> (wireData: Data, prettyJSON: String) {
-        var wireMessages: [[String: String]] = []
+        var wireMessages: [[String: Any]] = []
 
         let trimmedSystem = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedSystem.isEmpty {
@@ -166,6 +166,34 @@ final class MLXClient: Sendable {
 
         let validHistory = history.filter { !$0.isError }
         for (index, msg) in validHistory.enumerated() {
+            if msg.role == .tool {
+                wireMessages.append([
+                    "role": "tool",
+                    "tool_call_id": msg.toolCallID ?? "",
+                    "content": msg.content
+                ])
+                continue
+            }
+
+            if msg.role == .assistant && !msg.toolCalls.isEmpty {
+                let wireToolCalls: [[String: Any]] = msg.toolCalls.map { tc in
+                    [
+                        "id": tc.id,
+                        "type": "function",
+                        "function": [
+                            "name": tc.name,
+                            "arguments": tc.argumentsJSON
+                        ]
+                    ]
+                }
+                wireMessages.append([
+                    "role": "assistant",
+                    "content": msg.content.isEmpty ? NSNull() : msg.content,
+                    "tool_calls": wireToolCalls
+                ])
+                continue
+            }
+
             var content = msg.content
             let isLastUser = (index == validHistory.count - 1) && (msg.role == .user)
             if isLastUser && settings.legacyNoThinkPrefix && settings.thinkMode == .off {
@@ -185,6 +213,11 @@ final class MLXClient: Sendable {
             "stream": true,
             "stream_options": ["include_usage": true]
         ]
+
+        let tools = ToolEngine.activeToolSchemas(settings: settings)
+        if !tools.isEmpty {
+            root["tools"] = tools
+        }
 
         switch settings.thinkMode {
         case .off:
@@ -279,6 +312,7 @@ final class MLXClient: Sendable {
         }
 
         var inlineThinkParser = InlineThinkParser()
+        var bufferedToolCalls: [Int: (id: String, name: String, args: String)] = [:]
 
         for try await rawLine in bytes.lines {
             try Task.checkCancellation()
@@ -288,6 +322,19 @@ final class MLXClient: Sendable {
 
             if payloadStr == "[DONE]" {
                 let flushed = inlineThinkParser.flush()
+                let completedTools: [ToolCallRecord] = bufferedToolCalls
+                    .sorted { $0.key < $1.key }
+                    .compactMap { _, v in
+                        guard !v.name.isEmpty else { return nil }
+                        return ToolCallRecord(
+                            id: v.id,
+                            name: v.name,
+                            argumentsJSON: v.args.isEmpty ? "{}" : v.args,
+                            status: .pending
+                        )
+                    }
+                bufferedToolCalls.removeAll()
+
                 let endNs = DispatchTime.now().uptimeNanoseconds
                 var metrics = InferenceMetrics()
                 metrics.totalDurationNs = Int64(endNs - requestStart)
@@ -306,6 +353,7 @@ final class MLXClient: Sendable {
                 await onUpdate(StreamChunkUpdate(
                     contentDelta: flushed.content,
                     thinkingDelta: flushed.thinking,
+                    toolCalls: completedTools,
                     finalMetrics: metrics,
                     done: true
                 ))
@@ -333,6 +381,19 @@ final class MLXClient: Sendable {
             let rawThinking = (delta?["reasoning_content"] as? String)
                 ?? (delta?["reasoning"] as? String)
                 ?? ""
+
+            if let deltaTools = delta?["tool_calls"] as? [[String: Any]] {
+                for tc in deltaTools {
+                    let idx = (tc["index"] as? NSNumber)?.intValue ?? bufferedToolCalls.count
+                    var entry = bufferedToolCalls[idx] ?? (id: UUID().uuidString, name: "", args: "")
+                    if let id = tc["id"] as? String, !id.isEmpty { entry.id = id }
+                    if let fn = tc["function"] as? [String: Any] {
+                        if let n = fn["name"] as? String, !n.isEmpty { entry.name += n }
+                        if let a = fn["arguments"] as? String { entry.args += a }
+                    }
+                    bufferedToolCalls[idx] = entry
+                }
+            }
 
             var contentDelta = ""
             var thinkingDelta = rawThinking

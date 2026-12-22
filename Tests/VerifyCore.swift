@@ -10,6 +10,7 @@ struct VerifyCore {
         testMarkdownParser()
         try testMLXWirePayload()
         testMLXCacheDiscoveryParsing()
+        try testToolSchemasAndSecurity()
         print("ALL CORE CHECKS PASSED")
     }
 
@@ -207,5 +208,49 @@ struct VerifyCore {
         let discovered = MLXClient.discoverCachedModels()
         assert(!discovered.contains(where: { $0.contains("bge-") || $0.contains("sentence-transformers") }),
                "Embedding/reranker models must be filtered out: \(discovered)")
+    }
+
+    static func testToolSchemasAndSecurity() throws {
+        // 1. Math evaluator (pure Swift, zero eval/shell)
+        assert(ToolEngine.runMath("sqrt(144) + 2^8") == "268")
+        assert(ToolEngine.runMath("10 / 0").hasPrefix("Error:"))
+        assert(ToolEngine.runMath("system('rm -rf')").hasPrefix("Error:"))
+
+        // 2. SSRF protection
+        assert(ToolEngine.isBlockedHostOrIP("localhost"))
+        assert(ToolEngine.isBlockedHostOrIP("127.0.0.1"))
+        assert(ToolEngine.isBlockedHostOrIP("169.254.169.254"))
+        assert(ToolEngine.isBlockedHostOrIP("192.168.1.50"))
+        assert(ToolEngine.isBlockedHostOrIP("10.0.0.5"))
+        assert(ToolEngine.isBlockedHostOrIP("myprinter.local"))
+        assert(ToolEngine.isLiteralPrivateIP("::1"))
+        assert(!ToolEngine.isLiteralPrivateIP("1.1.1.1"))
+
+        // 3. Workspace path traversal guard
+        let tmpRoot = "/tmp/black9-ws-test"
+        try? FileManager.default.createDirectory(atPath: tmpRoot, withIntermediateDirectories: true)
+        assert(ToolEngine.resolveSafeWorkspaceURL(rootPath: tmpRoot, relativePath: "../etc/passwd") == nil)
+        assert(ToolEngine.resolveSafeWorkspaceURL(rootPath: tmpRoot, relativePath: "notes.md") != nil)
+
+        // 4. Tools omitted when disabled, included when enabled
+        var s = RequestSettings()
+        s.toolsEnabled = false
+        assert(ToolEngine.activeToolSchemas(settings: s).isEmpty)
+        s.toolsEnabled = true
+        assert(ToolEngine.activeToolCount(settings: s) == 5)
+        s.workspaceFolderPath = tmpRoot
+        s.enabledToolIDs.insert("list_workspace_files")
+        s.enabledToolIDs.insert("read_workspace_file")
+        assert(ToolEngine.activeToolCount(settings: s) == 7)
+
+        let ollama = OllamaClient()
+        let (oData, _) = try ollama.buildChatPayload(
+            model: "qwen3:4b",
+            systemPrompt: "",
+            history: [ChatMessage(role: .user, content: "2+2?")],
+            settings: s
+        )
+        let oObj = try JSONSerialization.jsonObject(with: oData) as! [String: Any]
+        assert((oObj["tools"] as? [[String: Any]])?.count == 7)
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -26,6 +27,7 @@ final class ChatStore: ObservableObject {
     private var activeTask: Task<Void, Never>? = nil
     private var managedMLXProcess: Process? = nil
 
+    private let maxToolRounds = 5
     private let appSupportDir: URL
     private let threadsURL: URL
     private let settingsURL: URL
@@ -112,7 +114,6 @@ final class ChatStore: ObservableObject {
         return result
     }
 
-    /// Live preview of the exact payload that would be sent with the current settings.
     func previewWireJSON(draftPrompt: String) -> String {
         guard let thread = currentThread else { return "{}" }
         var previewMessages = thread.messages
@@ -139,7 +140,7 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    // MARK: - Thread & Backend Management
+    // MARK: - Thread & Workspace Management
 
     func switchBackend(_ newBackend: InferenceBackend) {
         guard settings.backend != newBackend else { return }
@@ -169,6 +170,13 @@ final class ChatStore: ObservableObject {
         let thread = ChatThread(model: preferredModel)
         threads.insert(thread, at: 0)
         selectedThreadID = thread.id
+        saveThreads()
+    }
+
+    func renameThread(_ id: UUID, to newTitle: String) {
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = threads.firstIndex(where: { $0.id == id }) else { return }
+        threads[idx].title = trimmed
         saveThreads()
     }
 
@@ -208,6 +216,21 @@ final class ChatStore: ObservableObject {
         guard let idx = currentThreadIndex else { return }
         threads[idx].systemPrompt = prompt
         saveThreads()
+    }
+
+    func chooseWorkspaceFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Allow Read-Only Access"
+        panel.message = "Select a folder that Black9's file tools may inspect (read-only)."
+        if panel.runModal() == .OK, let url = panel.url {
+            settings.workspaceFolderPath = url.path
+            settings.enabledToolIDs.insert("list_workspace_files")
+            settings.enabledToolIDs.insert("read_workspace_file")
+            saveSettings()
+        }
     }
 
     // MARK: - Server Actions
@@ -260,7 +283,7 @@ final class ChatStore: ObservableObject {
             runningModels = try await ollamaClient.fetchRunning(host: settings.host)
             connectionError = nil
         } catch {
-            // Keep silent on background ps refresh
+            // Silent background refresh
         }
     }
 
@@ -359,7 +382,7 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    // MARK: - Chat Streaming
+    // MARK: - Chat Streaming & Tool Calling Loop
 
     func sendPrompt(_ rawText: String) {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -389,7 +412,7 @@ final class ChatStore: ObservableObject {
         }
         threads[threadIdx].updatedAt = Date()
 
-        startAssistantStream(threadID: threads[threadIdx].id, model: model)
+        startAssistantStream(threadID: threads[threadIdx].id, model: model, round: 0)
     }
 
     func regenerateLast() {
@@ -397,14 +420,57 @@ final class ChatStore: ObservableObject {
         guard !threads[idx].messages.isEmpty else { return }
 
         stopGeneration()
-        if threads[idx].messages.last?.role == .assistant {
+        // Drop trailing assistant & tool messages back to the last user prompt
+        while let last = threads[idx].messages.last, last.role == .assistant || last.role == .tool {
             threads[idx].messages.removeLast()
         }
         guard threads[idx].messages.last?.role == .user else { return }
 
         let model = activeModelName
         guard !model.isEmpty else { return }
-        startAssistantStream(threadID: threads[idx].id, model: model)
+        startAssistantStream(threadID: threads[idx].id, model: model, round: 0)
+    }
+
+    func approvePendingTools(threadID: UUID, messageID: UUID) {
+        guard let tIdx = threads.firstIndex(where: { $0.id == threadID }),
+              let mIdx = threads[tIdx].messages.firstIndex(where: { $0.id == messageID }) else { return }
+        let model = activeModelName
+        guard !model.isEmpty else { return }
+
+        isGenerating = true
+        let calls = threads[tIdx].messages[mIdx].toolCalls
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            await self.executeToolCallsAndContinue(
+                threadID: threadID,
+                assistantID: messageID,
+                calls: calls,
+                model: model,
+                round: 1
+            )
+        }
+    }
+
+    func denyPendingTools(threadID: UUID, messageID: UUID) {
+        guard let tIdx = threads.firstIndex(where: { $0.id == threadID }),
+              let mIdx = threads[tIdx].messages.firstIndex(where: { $0.id == messageID }) else { return }
+        for idx in threads[tIdx].messages[mIdx].toolCalls.indices {
+            threads[tIdx].messages[mIdx].toolCalls[idx].status = .denied
+            threads[tIdx].messages[mIdx].toolCalls[idx].result = "Denied by user."
+        }
+        for tc in threads[tIdx].messages[mIdx].toolCalls {
+            threads[tIdx].messages.append(ChatMessage(
+                role: .tool,
+                content: "User denied execution of tool '\(tc.name)'. Answer without using this tool.",
+                toolName: tc.name,
+                toolCallID: tc.id
+            ))
+        }
+        saveThreads()
+        let model = activeModelName
+        if !model.isEmpty {
+            startAssistantStream(threadID: threadID, model: model, round: 1)
+        }
     }
 
     func stopGeneration() {
@@ -420,7 +486,7 @@ final class ChatStore: ObservableObject {
         managedMLXProcess = nil
     }
 
-    private func startAssistantStream(threadID: UUID, model: String) {
+    private func startAssistantStream(threadID: UUID, model: String, round: Int) {
         guard let idx = threads.firstIndex(where: { $0.id == threadID }) else { return }
         let systemPrompt = threads[idx].systemPrompt
         let history = threads[idx].messages
@@ -471,34 +537,36 @@ final class ChatStore: ObservableObject {
             guard let self else { return }
             var pendingContent = ""
             var pendingThinking = ""
+            var collectedTools: [ToolCallRecord] = []
             var pendingMetrics: InferenceMetrics? = nil
             var lastFlushNs: UInt64 = 0
-            let flushIntervalNs: UInt64 = 20_000_000 // ~50fps coalescing
+            let flushIntervalNs: UInt64 = 20_000_000
 
             let updateHandler: @Sendable (StreamChunkUpdate) async -> Void = { update in
                 await MainActor.run {
                     pendingContent.append(update.contentDelta)
                     pendingThinking.append(update.thinkingDelta)
+                    if !update.toolCalls.isEmpty {
+                        collectedTools.append(contentsOf: update.toolCalls)
+                    }
                     if let m = update.finalMetrics {
                         pendingMetrics = m
                     }
 
                     let now = DispatchTime.now().uptimeNanoseconds
-                    if update.done || (now - lastFlushNs) >= flushIntervalNs {
+                    if update.done || !update.toolCalls.isEmpty || (now - lastFlushNs) >= flushIntervalNs {
                         let contentToFlush = pendingContent
                         let thinkingToFlush = pendingThinking
                         let metricsToFlush = pendingMetrics
+                        let toolsSnapshot = collectedTools
                         pendingContent = ""
                         pendingThinking = ""
                         lastFlushNs = now
 
                         self.updateAssistantMessage(threadID: threadID, messageID: assistantID) { msg in
-                            if !contentToFlush.isEmpty {
-                                msg.content.append(contentToFlush)
-                            }
-                            if !thinkingToFlush.isEmpty {
-                                msg.thinking.append(thinkingToFlush)
-                            }
+                            if !contentToFlush.isEmpty { msg.content.append(contentToFlush) }
+                            if !thinkingToFlush.isEmpty { msg.thinking.append(thinkingToFlush) }
+                            if !toolsSnapshot.isEmpty { msg.toolCalls = toolsSnapshot }
                             if let m = metricsToFlush {
                                 msg.metrics = m
                                 self.lastMetrics = m
@@ -516,14 +584,38 @@ final class ChatStore: ObservableObject {
                     try await self.mlxClient.streamChat(host: host, wireData: wireData, onUpdate: updateHandler)
                 }
 
-                if !pendingContent.isEmpty || !pendingThinking.isEmpty || pendingMetrics != nil {
+                if !pendingContent.isEmpty || !pendingThinking.isEmpty || pendingMetrics != nil || !collectedTools.isEmpty {
                     self.updateAssistantMessage(threadID: threadID, messageID: assistantID) { msg in
                         msg.content.append(pendingContent)
                         msg.thinking.append(pendingThinking)
+                        if !collectedTools.isEmpty { msg.toolCalls = collectedTools }
                         if let m = pendingMetrics {
                             msg.metrics = m
                             self.lastMetrics = m
                         }
+                    }
+                }
+
+                if !collectedTools.isEmpty && round < self.maxToolRounds {
+                    if self.settings.toolRequireApproval {
+                        self.updateAssistantMessage(threadID: threadID, messageID: assistantID) { msg in
+                            for i in msg.toolCalls.indices {
+                                msg.toolCalls[i].status = .awaitingApproval
+                            }
+                        }
+                        self.isGenerating = false
+                        self.activeTask = nil
+                        self.saveThreads()
+                        return
+                    } else {
+                        await self.executeToolCallsAndContinue(
+                            threadID: threadID,
+                            assistantID: assistantID,
+                            calls: collectedTools,
+                            model: model,
+                            round: round + 1
+                        )
+                        return
                     }
                 }
 
@@ -535,7 +627,7 @@ final class ChatStore: ObservableObject {
                 self.updateAssistantMessage(threadID: threadID, messageID: assistantID) { msg in
                     if !pendingContent.isEmpty { msg.content.append(pendingContent) }
                     if !pendingThinking.isEmpty { msg.thinking.append(pendingThinking) }
-                    if msg.content.isEmpty && msg.thinking.isEmpty {
+                    if msg.content.isEmpty && msg.thinking.isEmpty && msg.toolCalls.isEmpty {
                         msg.content = "[Stopped]"
                     }
                 }
@@ -556,6 +648,51 @@ final class ChatStore: ObservableObject {
                 self.activeTask = nil
                 self.saveThreads()
             }
+        }
+    }
+
+    private func executeToolCallsAndContinue(
+        threadID: UUID,
+        assistantID: UUID,
+        calls: [ToolCallRecord],
+        model: String,
+        round: Int
+    ) async {
+        let currentSettings = settings
+        for (i, tc) in calls.enumerated() {
+            if Task.isCancelled { return }
+            updateAssistantMessage(threadID: threadID, messageID: assistantID) { msg in
+                if i < msg.toolCalls.count {
+                    msg.toolCalls[i].status = .running
+                }
+            }
+
+            let startNs = DispatchTime.now().uptimeNanoseconds
+            let output = await ToolEngine.execute(name: tc.name, argumentsJSON: tc.argumentsJSON, settings: currentSettings)
+            let durationMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
+            let failed = output.hasPrefix("Error:") || output.hasPrefix("Blocked:")
+
+            updateAssistantMessage(threadID: threadID, messageID: assistantID) { msg in
+                if i < msg.toolCalls.count {
+                    msg.toolCalls[i].result = output
+                    msg.toolCalls[i].durationMs = durationMs
+                    msg.toolCalls[i].status = failed ? .failed : .completed
+                }
+            }
+
+            if let tIdx = threads.firstIndex(where: { $0.id == threadID }) {
+                threads[tIdx].messages.append(ChatMessage(
+                    role: .tool,
+                    content: output,
+                    toolName: tc.name,
+                    toolCallID: tc.id
+                ))
+            }
+        }
+
+        saveThreads()
+        if !Task.isCancelled {
+            startAssistantStream(threadID: threadID, model: model, round: round)
         }
     }
 

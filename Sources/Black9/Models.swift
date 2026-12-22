@@ -116,6 +116,12 @@ struct RequestSettings: Codable, Equatable {
     var mlxKVCacheMode: MLXKVCacheMode = .full
     var mlxPrefillStepSize: Int = 2048
     var mlxPromptCacheSize: Int = 10
+    /// Tool Calling (Free, Open-Source, Sandboxed)
+    var toolsEnabled: Bool = false
+    var toolRequireApproval: Bool = false
+    var enabledToolIDs: Set<String> = ["get_current_datetime", "calculate_math", "wikipedia_search", "web_search", "fetch_webpage"]
+    var workspaceFolderPath: String = ""
+    var searxngBaseURL: String = ""
     /// Optional fallback for older GGUF templates that ignore `"think": false`.
     /// Prepends `/no_think\n` on the wire to the final user message without polluting UI history.
     var legacyNoThinkPrefix: Bool = false
@@ -126,6 +132,7 @@ struct RequestSettings: Codable, Equatable {
         case customSampling, temperature, topP, topK, minP, repeatPenalty, repetitionContextSize
         case xtcProbability, xtcThreshold, stopSequencesText, seedText
         case mlxDraftModel, mlxNumDraftTokens, mlxKVCacheMode, mlxPrefillStepSize, mlxPromptCacheSize
+        case toolsEnabled, toolRequireApproval, enabledToolIDs, workspaceFolderPath, searxngBaseURL
         case legacyNoThinkPrefix, sendOnReturn
     }
 
@@ -157,6 +164,11 @@ struct RequestSettings: Codable, Equatable {
         mlxKVCacheMode = try c.decodeIfPresent(MLXKVCacheMode.self, forKey: .mlxKVCacheMode) ?? .full
         mlxPrefillStepSize = try c.decodeIfPresent(Int.self, forKey: .mlxPrefillStepSize) ?? 2048
         mlxPromptCacheSize = try c.decodeIfPresent(Int.self, forKey: .mlxPromptCacheSize) ?? 10
+        toolsEnabled = try c.decodeIfPresent(Bool.self, forKey: .toolsEnabled) ?? false
+        toolRequireApproval = try c.decodeIfPresent(Bool.self, forKey: .toolRequireApproval) ?? false
+        enabledToolIDs = try c.decodeIfPresent(Set<String>.self, forKey: .enabledToolIDs) ?? ["get_current_datetime", "calculate_math", "wikipedia_search", "web_search", "fetch_webpage"]
+        workspaceFolderPath = try c.decodeIfPresent(String.self, forKey: .workspaceFolderPath) ?? ""
+        searxngBaseURL = try c.decodeIfPresent(String.self, forKey: .searxngBaseURL) ?? ""
         legacyNoThinkPrefix = try c.decodeIfPresent(Bool.self, forKey: .legacyNoThinkPrefix) ?? false
         sendOnReturn = try c.decodeIfPresent(Bool.self, forKey: .sendOnReturn) ?? true
     }
@@ -208,12 +220,33 @@ struct InferenceMetrics: Codable, Equatable {
     }
 }
 
+// MARK: - Tool Calling Models
+
+struct ToolCallRecord: Identifiable, Codable, Equatable {
+    var id: String
+    var name: String
+    var argumentsJSON: String
+    var result: String? = nil
+    var durationMs: Double? = nil
+    var status: ToolCallStatus = .pending
+
+    enum ToolCallStatus: String, Codable, Equatable {
+        case pending
+        case awaitingApproval
+        case running
+        case completed
+        case denied
+        case failed
+    }
+}
+
 // MARK: - Chat Models
 
 enum MessageRole: String, Codable {
     case system
     case user
     case assistant
+    case tool
 }
 
 struct ChatMessage: Identifiable, Codable, Equatable {
@@ -221,9 +254,54 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var role: MessageRole
     var content: String
     var thinking: String = ""
+    var toolCalls: [ToolCallRecord] = []
+    var toolName: String? = nil
+    var toolCallID: String? = nil
     var createdAt: Date = Date()
     var metrics: InferenceMetrics? = nil
     var isError: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, content, thinking, toolCalls, toolName, toolCallID, createdAt, metrics, isError
+    }
+
+    init(
+        id: UUID = UUID(),
+        role: MessageRole,
+        content: String,
+        thinking: String = "",
+        toolCalls: [ToolCallRecord] = [],
+        toolName: String? = nil,
+        toolCallID: String? = nil,
+        createdAt: Date = Date(),
+        metrics: InferenceMetrics? = nil,
+        isError: Bool = false
+    ) {
+        self.id = id
+        self.role = role
+        self.content = content
+        self.thinking = thinking
+        self.toolCalls = toolCalls
+        self.toolName = toolName
+        self.toolCallID = toolCallID
+        self.createdAt = createdAt
+        self.metrics = metrics
+        self.isError = isError
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        role = try c.decode(MessageRole.self, forKey: .role)
+        content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        thinking = try c.decodeIfPresent(String.self, forKey: .thinking) ?? ""
+        toolCalls = try c.decodeIfPresent([ToolCallRecord].self, forKey: .toolCalls) ?? []
+        toolName = try c.decodeIfPresent(String.self, forKey: .toolName)
+        toolCallID = try c.decodeIfPresent(String.self, forKey: .toolCallID)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        metrics = try c.decodeIfPresent(InferenceMetrics.self, forKey: .metrics)
+        isError = try c.decodeIfPresent(Bool.self, forKey: .isError) ?? false
+    }
 }
 
 struct ChatThread: Identifiable, Codable, Equatable {

@@ -20,6 +20,7 @@ enum OllamaError: LocalizedError {
 struct StreamChunkUpdate {
     var contentDelta: String = ""
     var thinkingDelta: String = ""
+    var toolCalls: [ToolCallRecord] = []
     var finalMetrics: InferenceMetrics? = nil
     var done: Bool = false
 }
@@ -120,7 +121,7 @@ final class OllamaClient: Sendable {
         history: [ChatMessage],
         settings: RequestSettings
     ) throws -> (wireData: Data, prettyJSON: String) {
-        var wireMessages: [[String: String]] = []
+        var wireMessages: [[String: Any]] = []
 
         let trimmedSystem = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedSystem.isEmpty {
@@ -129,6 +130,33 @@ final class OllamaClient: Sendable {
 
         let validHistory = history.filter { !$0.isError }
         for (index, msg) in validHistory.enumerated() {
+            if msg.role == .tool {
+                wireMessages.append([
+                    "role": "tool",
+                    "tool_name": msg.toolName ?? "",
+                    "content": msg.content
+                ])
+                continue
+            }
+
+            if msg.role == .assistant && !msg.toolCalls.isEmpty {
+                let wireToolCalls: [[String: Any]] = msg.toolCalls.map { tc in
+                    let argsObj = (try? JSONSerialization.jsonObject(with: Data(tc.argumentsJSON.utf8))) as? [String: Any] ?? [:]
+                    return [
+                        "function": [
+                            "name": tc.name,
+                            "arguments": argsObj
+                        ]
+                    ]
+                }
+                wireMessages.append([
+                    "role": "assistant",
+                    "content": msg.content,
+                    "tool_calls": wireToolCalls
+                ])
+                continue
+            }
+
             var content = msg.content
             let isLastUser = (index == validHistory.count - 1) && (msg.role == .user)
             if isLastUser && settings.legacyNoThinkPrefix && settings.thinkMode == .off {
@@ -147,6 +175,11 @@ final class OllamaClient: Sendable {
             "messages": wireMessages,
             "stream": true
         ]
+
+        let tools = ToolEngine.activeToolSchemas(settings: settings)
+        if !tools.isEmpty {
+            root["tools"] = tools
+        }
 
         if let thinkVal = settings.thinkMode.apiValue {
             root["think"] = thinkVal
@@ -241,6 +274,27 @@ final class OllamaClient: Sendable {
             let rawContent = messageObj?["content"] as? String ?? ""
             let rawThinking = messageObj?["thinking"] as? String ?? ""
 
+            var parsedToolCalls: [ToolCallRecord] = []
+            if let rawTools = messageObj?["tool_calls"] as? [[String: Any]] {
+                for tc in rawTools {
+                    if let fn = tc["function"] as? [String: Any],
+                       let name = fn["name"] as? String, !name.isEmpty {
+                        let argsJSON: String
+                        if let dict = fn["arguments"] as? [String: Any],
+                           let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+                           let str = String(data: data, encoding: .utf8) {
+                            argsJSON = str
+                        } else if let str = fn["arguments"] as? String {
+                            argsJSON = str
+                        } else {
+                            argsJSON = "{}"
+                        }
+                        let id = (tc["id"] as? String) ?? UUID().uuidString
+                        parsedToolCalls.append(ToolCallRecord(id: id, name: name, argumentsJSON: argsJSON, status: .pending))
+                    }
+                }
+            }
+
             var contentDelta = ""
             var thinkingDelta = rawThinking
 
@@ -294,10 +348,11 @@ final class OllamaClient: Sendable {
                 }
             }
 
-            if !contentDelta.isEmpty || !thinkingDelta.isEmpty || metrics != nil || isDone {
+            if !contentDelta.isEmpty || !thinkingDelta.isEmpty || !parsedToolCalls.isEmpty || metrics != nil || isDone {
                 await onUpdate(StreamChunkUpdate(
                     contentDelta: contentDelta,
                     thinkingDelta: thinkingDelta,
+                    toolCalls: parsedToolCalls,
                     finalMetrics: metrics,
                     done: isDone
                 ))

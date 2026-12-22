@@ -1,9 +1,18 @@
 import AppKit
 import SwiftUI
 
+private enum InspectorTab: String, CaseIterable, Identifiable {
+    case controls = "Controls"
+    case tools = "Tools"
+    case wire = "Wire JSON"
+
+    var id: String { rawValue }
+}
+
 struct InspectorView: View {
     @ObservedObject var store: ChatStore
     let draftPrompt: String
+    @State private var selectedTab: InspectorTab = .controls
     @State private var showNextPreview = true
     @State private var copiedJSON = false
 
@@ -15,45 +24,52 @@ struct InspectorView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                headerSection
-                Divider()
-                requestTuningSection
-                Divider()
-                samplingSection
-                if store.settings.backend == .mlx {
-                    Divider()
-                    mlxTuningSection
+        VStack(spacing: 0) {
+            Picker("Inspector Tab", selection: $selectedTab) {
+                ForEach(InspectorTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
                 }
-                Divider()
-                if let m = store.lastMetrics {
-                    metricsSection(m)
-                    Divider()
-                }
-                wirePayloadSection
             }
-            .padding(14)
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch selectedTab {
+                    case .controls:
+                        requestTuningSection
+                        Divider()
+                        samplingSection
+                        if store.settings.backend == .mlx {
+                            Divider()
+                            mlxTuningSection
+                        }
+                    case .tools:
+                        toolsSection
+                    case .wire:
+                        if let m = store.lastMetrics {
+                            metricsSection(m)
+                            Divider()
+                        }
+                        wirePayloadSection
+                    }
+                }
+                .padding(14)
+            }
         }
-        .frame(minWidth: 300, idealWidth: 330, maxWidth: 380)
+        .frame(minWidth: 310, idealWidth: 340, maxWidth: 400)
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    private var headerSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Request Inspector")
-                .font(.headline)
-            Text(store.settings.backend == .ollama
-                 ? "Direct `/api/chat` control. Zero hidden prompts, tools, or auto-title calls."
-                 : "Direct MLX `/v1/chat/completions` control via Apple MLX Unified Memory.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
+    // MARK: - Controls Tab
 
     private var requestTuningSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Endpoint & Limits")
+            Text("Endpoint & Behavior")
                 .font(.subheadline.weight(.semibold))
 
             if store.settings.backend == .ollama {
@@ -117,19 +133,19 @@ struct InspectorView: View {
             }
 
             HStack {
-                Text("Max Output (`num_predict`)")
+                Text("Max Output")
                     .font(.caption)
                 Spacer()
                 Picker("", selection: $store.settings.numPredict) {
                     Text("Unlimited").tag(0)
-                    Text("256").tag(256)
-                    Text("512").tag(512)
-                    Text("1024").tag(1024)
-                    Text("2048").tag(2048)
-                    Text("4096").tag(4096)
+                    Text("256 tok").tag(256)
+                    Text("512 tok").tag(512)
+                    Text("1024 tok").tag(1024)
+                    Text("2048 tok").tag(2048)
+                    Text("4096 tok").tag(4096)
                 }
                 .labelsHidden()
-                .frame(width: 110)
+                .frame(width: 115)
                 .onChange(of: store.settings.numPredict) { _, _ in store.saveSettings() }
             }
 
@@ -137,7 +153,7 @@ struct InspectorView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Legacy `/no_think` prefix")
                         .font(.caption)
-                    Text("Fallback when Think = Off for older GGUF templates")
+                    Text("Fallback when Reasoning = Off for older templates")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -229,7 +245,7 @@ struct InspectorView: View {
                         TextField("comma-separated", text: $store.settings.stopSequencesText)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11, design: .monospaced))
-                            .frame(width: 140)
+                            .frame(width: 145)
                     }
                     HStack {
                         Text("Seed")
@@ -325,25 +341,113 @@ struct InspectorView: View {
         .onChange(of: store.settings) { _, _ in store.saveSettings() }
     }
 
-    private func sliderRow(
-        title: String,
-        valueText: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>,
-        step: Double
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title).font(.caption)
-                Spacer()
-                Text(valueText)
-                    .font(.system(size: 11, design: .monospaced))
+    // MARK: - Tools Tab
+
+    private var toolsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(isOn: $store.settings.toolsEnabled) {
+                    Text("Enable Built-In Tools")
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text("Free, open-source, zero-key tools with SSRF & path-sandbox protection. No shell or write access.")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            Slider(value: value, in: range, step: step)
-                .controlSize(.small)
+            .onChange(of: store.settings.toolsEnabled) { _, _ in store.saveSettings() }
+
+            Toggle(isOn: $store.settings.toolRequireApproval) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Ask Before Running Tools")
+                        .font(.caption)
+                    Text("Shows Allow / Deny buttons on each tool request")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: store.settings.toolRequireApproval) { _, _ in store.saveSettings() }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Read-Only Workspace Folder")
+                    .font(.caption.weight(.semibold))
+                if store.settings.workspaceFolderPath.isEmpty {
+                    Text("None selected (file tools stay hidden until granted).")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(store.settings.workspaceFolderPath)
+                        .font(.system(size: 11, design: .monospaced))
+                        .lineLimit(2)
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    Button("Choose Folder...") {
+                        store.chooseWorkspaceFolder()
+                    }
+                    .controlSize(.small)
+                    if !store.settings.workspaceFolderPath.isEmpty {
+                        Button("Clear") {
+                            store.settings.workspaceFolderPath = ""
+                            store.saveSettings()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Self-Hosted SearXNG URL (Optional)")
+                    .font(.caption.weight(.semibold))
+                TextField("e.g. http://127.0.0.1:8888", text: $store.settings.searxngBaseURL)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .onChange(of: store.settings.searxngBaseURL) { _, _ in store.saveSettings() }
+                Text("Uses DuckDuckGo HTML + Wikipedia API automatically if blank.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            Text("Available Tools")
+                .font(.caption.weight(.semibold))
+
+            ForEach(ToolEngine.allTools) { spec in
+                let isWorkspaceMissing = spec.requiresWorkspace && store.settings.workspaceFolderPath.isEmpty
+                Toggle(isOn: Binding(
+                    get: { store.settings.enabledToolIDs.contains(spec.id) },
+                    set: { enabled in
+                        if enabled {
+                            store.settings.enabledToolIDs.insert(spec.id)
+                        } else {
+                            store.settings.enabledToolIDs.remove(spec.id)
+                        }
+                        store.saveSettings()
+                    }
+                )) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: spec.icon)
+                            .font(.caption)
+                            .foregroundStyle(isWorkspaceMissing ? Color.secondary : Color.accentColor)
+                            .frame(width: 16, alignment: .center)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(spec.title)
+                                .font(.caption.weight(.medium))
+                            Text(isWorkspaceMissing ? "Pick a workspace folder above to enable" : spec.subtitle)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .disabled(isWorkspaceMissing)
+            }
         }
     }
+
+    // MARK: - Wire JSON Tab
 
     private func metricsSection(_ m: InferenceMetrics) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -411,13 +515,33 @@ struct InspectorView: View {
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 240)
+            .frame(maxHeight: 340)
             .background(Color(nsColor: .textBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
                     .stroke(Color.primary.opacity(0.1), lineWidth: 1)
             )
+        }
+    }
+
+    private func sliderRow(
+        title: String,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).font(.caption)
+                Spacer()
+                Text(valueText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range, step: step)
+                .controlSize(.small)
         }
     }
 }

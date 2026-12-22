@@ -38,6 +38,10 @@ Heavy Electron and WebView chat wrappers waste hundreds of megabytes of Unified 
 - **MLX Engine & Speculative Tuning:**
   - Scans `~/.cache/huggingface/hub/` for locally cached MLX causal/chat `safetensors` models (automatically filtering out embedding/reranker models).
   - Supports **speculative decoding** (`draft_model` + `num_draft_tokens`), `min_p`, `top_k`, `repetition_context_size`, `xtc_probability`, `stop` sequences, and server KV cache / prefill tuning.
+- **Built-In Free, Open-Source, Sandboxed Tools (Optional):**
+  - Toggle **Tools** on/off anytime with zero bloat when disabled (`tools` array omitted).
+  - Includes **Date & Time**, **Pure-Swift Math Evaluator** (no `eval`/shell), **Wikipedia Lookup** (free Wikimedia API), **Open Web Search** (self-hosted **SearXNG** or zero-key **DuckDuckGo HTML**), **SSRF-Protected Webpage Reader** (blocks loopback/private/metadata IPs), and **Read-Only Workspace File Tools** (strictly scoped to a chosen folder, symlink-canonicalized, blocking `.env`/`.git`/keys).
+  - Supports **Ask Before Running** inline approval (`Allow & Run` / `Deny`) or automatic read-only execution—with zero shell or file-write tools by design.
 - **Fast Native Markdown:** Zero-WebView block + inline Markdown renderer (headings, nested lists, checkboxes, blockquotes, tables, code blocks with copy) and 50fps coalesced token streaming.
 
 ---
@@ -111,6 +115,7 @@ swiftc -parse-as-library \
   Sources/Black9/OllamaClient.swift \
   Sources/Black9/MLXClient.swift \
   Sources/Black9/MarkdownView.swift \
+  Sources/Black9/ToolEngine.swift \
   Tests/VerifyCore.swift \
   -o /tmp/VerifyCore && /tmp/VerifyCore
 ```
@@ -139,7 +144,8 @@ Black9/
 │   ├── MLXClient.swift            # OpenAI SSE client for mlx_lm.server + HF cache scan
 │   ├── MarkdownView.swift         # Native SwiftUI block + inline Markdown renderer
 │   ├── Models.swift               # Settings, metrics, Ollama/MLX schemas, hardware info
-│   └── OllamaClient.swift         # Native /api/chat NDJSON streaming & inline <think> parser
+│   ├── OllamaClient.swift         # Native /api/chat NDJSON streaming & inline <think> parser
+│   └── ToolEngine.swift           # Free, open-source, SSRF/path-sandboxed local & web tools
 └── Tests/
     └── VerifyCore.swift           # Payload, parser, discovery, and hardware tests
 ```

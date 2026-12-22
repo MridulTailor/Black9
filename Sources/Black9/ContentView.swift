@@ -4,15 +4,29 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var store: ChatStore
     @State private var draftPrompt: String = ""
+    @State private var searchQuery: String = ""
     @State private var showInspector: Bool = false
     @State private var showSystemPrompt: Bool = false
     @State private var showHardwareGuide: Bool = false
+    @State private var showContextPopover: Bool = false
+    @State private var showStatusPopover: Bool = false
+    @State private var renamingThreadID: UUID? = nil
+    @State private var renameText: String = ""
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .automatic
+
+    private var filteredThreads: [ChatThread] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return store.threads }
+        return store.threads.filter {
+            $0.title.localizedCaseInsensitiveContains(q) ||
+            $0.model.localizedCaseInsensitiveContains(q)
+        }
+    }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
             sidebarView
-                .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 280)
+                .navigationSplitViewColumnWidth(min: 205, ideal: 235, max: 300)
         } detail: {
             HStack(spacing: 0) {
                 mainChatColumn
@@ -25,17 +39,30 @@ struct ContentView: View {
         .sheet(isPresented: $showHardwareGuide) {
             HardwareGuideView(store: store)
         }
+        .alert("Rename Chat", isPresented: Binding(
+            get: { renamingThreadID != nil },
+            set: { if !$0 { renamingThreadID = nil } }
+        )) {
+            TextField("Chat title", text: $renameText)
+            Button("Cancel", role: .cancel) { renamingThreadID = nil }
+            Button("Save") {
+                if let id = renamingThreadID {
+                    store.renameThread(id, to: renameText)
+                }
+                renamingThreadID = nil
+            }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 modelControls
                 Divider()
-                vramPill
+                statusPill
                 Button {
                     showHardwareGuide = true
                 } label: {
                     Label("Speed Guide", systemImage: "gauge.with.dots.needle.67percent")
                 }
-                .help("Local Hardware & Ollama Speed Optimization Guide")
+                .help("Local Hardware & Speed Guide")
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.15)) {
@@ -44,7 +71,7 @@ struct ContentView: View {
                 } label: {
                     Label("Inspector", systemImage: "sidebar.right")
                 }
-                .help("Toggle Exact Wire Request Inspector")
+                .help("Toggle Controls, Tools & Wire JSON Inspector")
             }
         }
     }
@@ -67,13 +94,39 @@ struct ContentView: View {
                 .help("New Chat (⌘N)")
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("Search chats...", text: $searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                if !searchQuery.isEmpty {
+                    Button {
+                        searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
 
             Divider()
 
             List(selection: $store.selectedThreadID) {
-                ForEach(store.threads) { thread in
-                    VStack(alignment: .leading, spacing: 2) {
+                ForEach(filteredThreads) { thread in
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(thread.title)
                             .font(.system(size: 12.5, weight: .medium))
                             .lineLimit(1)
@@ -82,9 +135,14 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 3)
                     .tag(thread.id)
                     .contextMenu {
+                        Button("Rename...") {
+                            renameText = thread.title
+                            renamingThreadID = thread.id
+                        }
+                        Divider()
                         Button("Delete Chat", role: .destructive) {
                             store.deleteThread(thread.id)
                         }
@@ -92,6 +150,23 @@ struct ContentView: View {
                 }
             }
             .listStyle(.sidebar)
+
+            Divider()
+
+            HStack(spacing: 6) {
+                Image(systemName: "lock.shield")
+                    .font(.caption2)
+                    .foregroundStyle(.green)
+                Text("On-Device · Private")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(store.settings.backend.label)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
     }
 
@@ -110,7 +185,7 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
             .frame(width: 118)
-            .help("Switch between local Ollama and native Apple MLX server")
+            .help("Switch between local Ollama and native Apple MLX")
 
             if store.settings.backend == .ollama {
                 Picker("Model", selection: Binding(
@@ -126,7 +201,7 @@ struct ContentView: View {
                         }
                     }
                 }
-                .frame(maxWidth: 240)
+                .frame(maxWidth: 250)
                 .help("Select local Ollama model")
             } else {
                 Picker("MLX Model", selection: Binding(
@@ -141,8 +216,8 @@ struct ContentView: View {
                         }
                     }
                 }
-                .frame(maxWidth: 280)
-                .help("Locally downloaded MLX models (customize or pull another in Inspector)")
+                .frame(maxWidth: 270)
+                .help("Locally downloaded MLX models")
             }
 
             Button {
@@ -153,89 +228,133 @@ struct ContentView: View {
             .disabled(store.isRefreshingServer)
             .help("Refresh backend status & models")
 
-            if store.settings.backend == .ollama {
-                Button {
-                    Task { await store.warmupSelectedModel() }
-                } label: {
-                    Image(systemName: "flame")
-                }
-                .disabled(store.activeModelName.isEmpty)
-                .help("Pre-warm selected model into memory")
-
-                Button {
-                    Task { await store.unloadSelectedModel() }
-                } label: {
-                    Image(systemName: "eject")
-                }
-                .disabled(store.activeModelName.isEmpty)
-                .help("Unload selected model from VRAM (keep_alive: 0)")
-            } else if !store.mlxServerOnline {
+            if store.settings.backend == .mlx && !store.mlxServerOnline {
                 Button {
                     Task { await store.startLocalMLXServer() }
                 } label: {
                     Label("Start MLX", systemImage: "play.fill")
                 }
-                .help("Start local mlx_lm.server on 127.0.0.1:8080")
+                .help("Start local mlx_lm.server")
             }
         }
     }
 
     @ViewBuilder
-    private var vramPill: some View {
+    private var statusPill: some View {
         Button {
             if store.settings.backend == .mlx && !store.mlxServerOnline {
                 Task { await store.startLocalMLXServer() }
             } else {
-                showHardwareGuide = true
+                showStatusPopover.toggle()
             }
         } label: {
             if store.settings.backend == .mlx {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Circle()
                         .fill(store.mlxServerOnline ? Color.green : Color.red)
                         .frame(width: 7, height: 7)
                     Text(store.mlxServerOnline ? "MLX · Metal" : "MLX Offline")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
                 .background(Color.primary.opacity(0.06))
                 .clipShape(Capsule())
             } else if let rm = store.activeRunningModel {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Circle()
                         .fill(rm.isFullyInVRAM ? Color.green : Color.orange)
                         .frame(width: 7, height: 7)
                     Text(String(format: "%.1fGB · %d%% GPU", rm.vramGB, rm.gpuPercent))
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
                 .background(Color.primary.opacity(0.06))
                 .clipShape(Capsule())
             } else {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Circle()
                         .fill(store.connectionError == nil ? Color.secondary.opacity(0.6) : Color.red)
                         .frame(width: 7, height: 7)
-                    Text(store.connectionError == nil ? "Cold" : "Offline")
+                    Text(store.connectionError == nil ? "Standby" : "Offline")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
                 .background(Color.primary.opacity(0.06))
                 .clipShape(Capsule())
             }
         }
         .buttonStyle(.plain)
-        .help(store.settings.backend == .mlx ? "MLX Server status (click to start if offline)" : "Live Ollama VRAM residency (/api/ps)")
+        .popover(isPresented: $showStatusPopover) {
+            statusPopoverView
+        }
+        .help("Model residency & quick memory actions")
+    }
+
+    private var statusPopoverView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(store.settings.backend == .ollama ? "Ollama Memory Controls" : "Apple MLX Runtime")
+                .font(.subheadline.weight(.semibold))
+
+            if store.settings.backend == .ollama {
+                if let rm = store.activeRunningModel {
+                    Text(String(format: "Loaded: %.2f / %.2f GB (%d%% GPU)", rm.vramGB, rm.totalGB, rm.gpuPercent))
+                        .font(.caption)
+                        .foregroundStyle(rm.isFullyInVRAM ? .green : .orange)
+                } else {
+                    Text("Model is not loaded in memory yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        showStatusPopover = false
+                        Task { await store.warmupSelectedModel() }
+                    } label: {
+                        Label("Pre-warm", systemImage: "flame")
+                    }
+                    .disabled(store.activeModelName.isEmpty)
+
+                    Button {
+                        showStatusPopover = false
+                        Task { await store.unloadSelectedModel() }
+                    } label: {
+                        Label("Unload VRAM", systemImage: "eject")
+                    }
+                    .disabled(store.activeModelName.isEmpty)
+                }
+                .controlSize(.small)
+            } else {
+                Text(store.mlxServerOnline ? "mlx_lm.server is running on \(store.settings.mlxHost)" : "MLX server is offline.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button(store.mlxServerOnline ? "Restart MLX Server" : "Start MLX Server") {
+                    showStatusPopover = false
+                    Task { await store.restartLocalMLXServer() }
+                }
+                .controlSize(.small)
+            }
+
+            Divider()
+            Button("Open Hardware & Speed Guide...") {
+                showStatusPopover = false
+                showHardwareGuide = true
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+        }
+        .padding(12)
+        .frame(width: 260)
     }
 
     // MARK: - Main Chat Column
 
     private var mainChatColumn: some View {
         VStack(spacing: 0) {
-            fastControlBar
+            quickControlStrip
             Divider()
 
             if let error = store.connectionError {
@@ -255,11 +374,33 @@ struct ContentView: View {
         }
     }
 
-    private var fastControlBar: some View {
-        HStack(spacing: 10) {
-            Picker("Think", selection: $store.settings.thinkMode) {
+    private var quickControlStrip: some View {
+        HStack(spacing: 8) {
+            // Tools pill
+            Button {
+                store.settings.toolsEnabled.toggle()
+                store.saveSettings()
+            } label: {
+                let count = ToolEngine.activeToolCount(settings: store.settings)
+                HStack(spacing: 5) {
+                    Image(systemName: store.settings.toolsEnabled ? "wrench.and.screwdriver.fill" : "wrench.and.screwdriver")
+                        .font(.caption2)
+                    Text(store.settings.toolsEnabled ? "Tools: \(count)" : "Tools: Off")
+                        .font(.caption.weight(.medium))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(store.settings.toolsEnabled ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                .foregroundStyle(store.settings.toolsEnabled ? Color.accentColor : Color.secondary)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Toggle built-in free open-source tools (configure in Inspector -> Tools)")
+
+            // Reasoning pill
+            Picker("Reasoning", selection: $store.settings.thinkMode) {
                 ForEach(ThinkMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
+                    Text(mode.label.replacingOccurrences(of: "Think:", with: "Reasoning:")).tag(mode)
                 }
             }
             .pickerStyle(.menu)
@@ -267,51 +408,54 @@ struct ContentView: View {
             .fixedSize()
             .controlSize(.small)
             .onChange(of: store.settings.thinkMode) { _, _ in store.saveSettings() }
-            .help("Controls Ollama top-level `think` parameter (Off skips reasoning tokens)")
+            .help("Controls model reasoning tokens (Off gives fastest Time-to-First-Token)")
 
+            // Context & Keep-Alive pill (Ollama)
             if store.settings.backend == .ollama {
-                Picker("Context", selection: $store.settings.numCtx) {
-                    Text("Ctx: 2048").tag(2048)
-                    Text("Ctx: 4096").tag(4096)
-                    Text("Ctx: 8192").tag(8192)
-                    Text("Ctx: 16384").tag(16384)
-                    Text("Ctx: 32768").tag(32768)
-                    Text("Ctx: Default").tag(0)
+                Button {
+                    showContextPopover.toggle()
+                } label: {
+                    let ctxLabel = store.settings.numCtx == 0 ? "Auto Ctx" : "\(store.settings.numCtx / 1024)K Ctx"
+                    let keepLabel = store.settings.keepAlive == "-1" ? "Pinned" : store.settings.keepAlive
+                    HStack(spacing: 4) {
+                        Image(systemName: "memorychip")
+                            .font(.caption2)
+                        Text("\(ctxLabel) · \(keepLabel)")
+                            .font(.caption)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.06))
+                    .clipShape(Capsule())
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .fixedSize()
-                .controlSize(.small)
-                .onChange(of: store.settings.numCtx) { _, _ in store.saveSettings() }
-                .help("Keep constant across turns to preserve Ollama KV prefix cache")
-
-                Picker("Keep", selection: $store.settings.keepAlive) {
-                    Text("Keep: 5m").tag("5m")
-                    Text("Keep: 30m").tag("30m")
-                    Text("Keep: 2h").tag("2h")
-                    Text("Keep: Pin (-1)").tag("-1")
-                    Text("Keep: Unload (0)").tag("0")
+                .buttonStyle(.plain)
+                .popover(isPresented: $showContextPopover) {
+                    contextPopoverView
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .fixedSize()
-                .controlSize(.small)
-                .onChange(of: store.settings.keepAlive) { _, _ in store.saveSettings() }
-                .help("How long Ollama keeps model loaded in Unified Memory")
+                .help("Adjust Ollama context window & memory residency")
             }
 
+            // System prompt toggle pill
             Button {
                 withAnimation(.easeInOut(duration: 0.12)) {
                     showSystemPrompt.toggle()
                 }
             } label: {
                 let hasSys = !(store.currentThread?.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                Label("System", systemImage: hasSys ? "text.bubble.fill" : "text.bubble")
-                    .font(.caption)
+                HStack(spacing: 4) {
+                    Image(systemName: hasSys ? "text.bubble.fill" : "text.bubble")
+                        .font(.caption2)
+                    Text(hasSys ? "System: Active" : "System")
+                        .font(.caption)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(hasSys ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
+                .foregroundStyle(hasSys ? Color.accentColor : Color.secondary)
+                .clipShape(Capsule())
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Optional system prompt (empty = 0 extra tokens)")
+            .buttonStyle(.plain)
+            .help("Optional system prompt (leave blank for lowest prefill latency)")
 
             Spacer()
 
@@ -325,6 +469,52 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var contextPopoverView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Context & Memory")
+                .font(.subheadline.weight(.semibold))
+
+            HStack {
+                Text("Context Window")
+                    .font(.caption)
+                Spacer()
+                Picker("", selection: $store.settings.numCtx) {
+                    Text("2048").tag(2048)
+                    Text("4096").tag(4096)
+                    Text("8192").tag(8192)
+                    Text("16384").tag(16384)
+                    Text("32768").tag(32768)
+                    Text("Model Default").tag(0)
+                }
+                .labelsHidden()
+                .frame(width: 120)
+                .onChange(of: store.settings.numCtx) { _, _ in store.saveSettings() }
+            }
+
+            HStack {
+                Text("Keep Resident")
+                    .font(.caption)
+                Spacer()
+                Picker("", selection: $store.settings.keepAlive) {
+                    Text("5 min").tag("5m")
+                    Text("30 min").tag("30m")
+                    Text("2 hours").tag("2h")
+                    Text("Pin Forever").tag("-1")
+                    Text("Unload After").tag("0")
+                }
+                .labelsHidden()
+                .frame(width: 120)
+                .onChange(of: store.settings.keepAlive) { _, _ in store.saveSettings() }
+            }
+
+            Text("Keep context steady across turns so Ollama reuses its KV prefix cache.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(width: 265)
     }
 
     private func bannerBar(text: String, isError: Bool) -> some View {
@@ -380,16 +570,27 @@ struct ContentView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    let messages = store.currentThread?.messages ?? []
-                    if messages.isEmpty {
+                    let allMessages = store.currentThread?.messages ?? []
+                    let visibleMessages = allMessages.filter { $0.role != .tool }
+                    if visibleMessages.isEmpty {
                         emptyStateView
                     } else {
-                        ForEach(messages) { msg in
+                        ForEach(visibleMessages) { msg in
                             MessageBubbleView(
                                 message: msg,
-                                isLastAssistant: msg.id == messages.last?.id && msg.role == .assistant,
+                                isLastAssistant: msg.id == visibleMessages.last?.id && msg.role == .assistant,
                                 isGenerating: store.isGenerating,
-                                onRegenerate: { store.regenerateLast() }
+                                onRegenerate: { store.regenerateLast() },
+                                onApproveTools: {
+                                    if let tid = store.selectedThreadID {
+                                        store.approvePendingTools(threadID: tid, messageID: msg.id)
+                                    }
+                                },
+                                onDenyTools: {
+                                    if let tid = store.selectedThreadID {
+                                        store.denyPendingTools(threadID: tid, messageID: msg.id)
+                                    }
+                                }
                             )
                             .id(msg.id)
                         }
@@ -410,48 +611,127 @@ struct ContentView: View {
     }
 
     private var emptyStateView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Black9 · Zero-Bloat Local AI")
-                .font(.title2.weight(.semibold))
-            Text("Built for \(store.hardware.cpuBrand) (\(String(format: "%.0f", store.hardware.totalMemoryGB)) GB RAM). Every request goes straight to Ollama's native `/api/chat` with `think: \(store.settings.thinkMode.shortLabel)`, `num_ctx: \(store.settings.numCtx == 0 ? "default" : "\(store.settings.numCtx)")`, and zero background prompts.")
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Image(systemName: "bolt.shield.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Black9")
+                        .font(.title2.weight(.bold))
+                    Text("\(store.settings.backend.label) · \(store.activeModelName.isEmpty ? "Select a model above" : store.activeModelName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Label("On-Device", systemImage: "lock.fill")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.green.opacity(0.14))
+                    .foregroundStyle(.green)
+                    .clipShape(Capsule())
+            }
+
+            Text("Zero-bloat local chat with direct wire control, live tok/s telemetry, and optional sandboxed open-source tools.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                starterCard(
+                    icon: "cpu",
+                    title: "Explain a concept",
+                    prompt: "Explain how DNS resolution works step by step in plain English."
+                )
+                starterCard(
+                    icon: "function",
+                    title: "Run exact math (Tools)",
+                    prompt: "Calculate sqrt(144) + 2^10 and tell me today's local date and time.",
+                    enableTools: true
+                )
+                starterCard(
+                    icon: "book.closed",
+                    title: "Research via Wikipedia",
+                    prompt: "Look up Apple MLX on Wikipedia and summarize its key advantages.",
+                    enableTools: true
+                )
+                starterCard(
+                    icon: "chevron.left.forwardslash.chevron.right",
+                    title: "Write clean code",
+                    prompt: "Write a fast, thread-safe LRU cache in Swift with O(1) get and put."
+                )
+            }
+
             HStack(spacing: 10) {
-                Button("Open Speed & Hardware Guide") {
+                Button("Open Speed Guide") {
                     showHardwareGuide = true
                 }
                 .controlSize(.small)
 
-                Button("Inspect Wire JSON") {
+                Button("Configure Tools & Inspector") {
                     showInspector = true
                 }
                 .controlSize(.small)
             }
-            .padding(.top, 4)
         }
-        .padding(24)
-        .frame(maxWidth: 560, alignment: .leading)
-        .background(Color.primary.opacity(0.03))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .padding(.top, 30)
+        .padding(22)
+        .frame(maxWidth: 640, alignment: .leading)
+        .background(Color.primary.opacity(0.035))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+        )
+        .padding(.top, 24)
+    }
+
+    private func starterCard(icon: String, title: String, prompt: String, enableTools: Bool = false) -> some View {
+        Button {
+            if enableTools && !store.settings.toolsEnabled {
+                store.settings.toolsEnabled = true
+                store.saveSettings()
+            }
+            store.sendPrompt(prompt)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: icon)
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                }
+                Text(prompt)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.7))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private var composerView: some View {
-        VStack(spacing: 6) {
-            HStack(alignment: .bottom, spacing: 10) {
+        let estimatedTokens = max(0, draftPrompt.count / 4)
+        return VStack(spacing: 6) {
+            VStack(spacing: 0) {
                 TextEditor(text: $draftPrompt)
                     .font(.system(size: 13.5))
-                    .frame(minHeight: 38, maxHeight: 140)
+                    .frame(minHeight: 42, maxHeight: 150)
                     .fixedSize(horizontal: false, vertical: true)
                     .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .background(Color(nsColor: .textBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(Color.primary.opacity(0.14), lineWidth: 1)
-                    )
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
                     .onKeyPress(phases: .down) { press in
                         if press.key == .return {
                             if press.modifiers.contains(.command) {
@@ -466,39 +746,68 @@ struct ContentView: View {
                         return .ignored
                     }
 
-                if store.isGenerating {
-                    Button {
-                        store.stopGeneration()
-                    } label: {
-                        Label("Stop", systemImage: "stop.fill")
-                            .frame(height: 28)
+                HStack(spacing: 8) {
+                    if store.settings.toolsEnabled {
+                        Label("\(ToolEngine.activeToolCount(settings: store.settings)) tools ready", systemImage: "wrench.and.screwdriver")
+                            .font(.caption2)
+                            .foregroundStyle(Color.accentColor)
+                    } else {
+                        Text(store.settings.sendOnReturn ? "Return to send · ⇧Return newline" : "⌘Return to send")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .keyboardShortcut(".", modifiers: .command)
-                } else {
-                    Button {
-                        submitDraft()
-                    } label: {
-                        Label("Send", systemImage: "arrow.up.circle.fill")
-                            .frame(height: 28)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
 
-            HStack {
-                Text(store.settings.sendOnReturn ? "Return to send · ⇧Return for newline · ⌘. to stop" : "⌘Return to send · ⌘. to stop")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let m = store.lastMetrics, let tok = m.decodeTokensPerSec {
-                    Text(String(format: "Last: %.1f tok/s", tok))
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    Spacer()
+
+                    if estimatedTokens > 0 {
+                        Text("~\(estimatedTokens) tok")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let m = store.lastMetrics, let tok = m.decodeTokensPerSec {
+                        Text(String(format: "%.1f tok/s", tok))
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if store.isGenerating {
+                        Button {
+                            store.stopGeneration()
+                        } label: {
+                            Image(systemName: "stop.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(.red)
+                        }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(".", modifiers: .command)
+                        .help("Stop generation (⌘.)")
+                    } else {
+                        Button {
+                            submitDraft()
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(
+                                    draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    ? Color.secondary.opacity(0.4)
+                                    : Color.accentColor
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .help("Send message")
+                    }
                 }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
             }
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+            )
         }
         .padding(12)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -512,13 +821,15 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Message Bubble
+// MARK: - Message Bubble & Tool Cards
 
 private struct MessageBubbleView: View {
     let message: ChatMessage
     let isLastAssistant: Bool
     let isGenerating: Bool
     let onRegenerate: () -> Void
+    let onApproveTools: () -> Void
+    let onDenyTools: () -> Void
 
     @State private var showThinking = false
     @State private var copied = false
@@ -531,10 +842,10 @@ private struct MessageBubbleView: View {
                     Text(message.content)
                         .font(.system(size: 13.5))
                         .textSelection(.enabled)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 13)
                         .padding(.vertical, 9)
-                        .background(Color.accentColor.opacity(0.16))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .background(Color.accentColor.opacity(0.18))
+                        .clipShape(RoundedRectangle(cornerRadius: 13))
                 }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
@@ -549,17 +860,46 @@ private struct MessageBubbleView: View {
                                 .background(Color.primary.opacity(0.04))
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                         } label: {
-                            Text("Thinking (\(message.thinking.count) chars)")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Image(systemName: "brain")
+                                    .font(.caption2)
+                                Text(isGenerating && isLastAssistant && message.content.isEmpty
+                                     ? "Reasoning... (\(message.thinking.count) chars)"
+                                     : "Reasoning (\(message.thinking.count) chars)")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .foregroundStyle(.secondary)
                         }
                     }
 
-                    if message.content.isEmpty && isGenerating && isLastAssistant {
+                    if !message.toolCalls.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(message.toolCalls) { tc in
+                                ToolCallCardView(record: tc)
+                            }
+                            if message.toolCalls.contains(where: { $0.status == .awaitingApproval }) {
+                                HStack(spacing: 8) {
+                                    Text("Allow tool execution?")
+                                        .font(.caption.weight(.medium))
+                                    Spacer()
+                                    Button("Deny", role: .cancel, action: onDenyTools)
+                                        .controlSize(.small)
+                                    Button("Allow & Run", action: onApproveTools)
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                }
+                                .padding(8)
+                                .background(Color.accentColor.opacity(0.1))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                    }
+
+                    if message.content.isEmpty && message.thinking.isEmpty && message.toolCalls.isEmpty && isGenerating && isLastAssistant {
                         HStack(spacing: 6) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("Waiting for first token...")
+                            Text("Thinking...")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -568,7 +908,7 @@ private struct MessageBubbleView: View {
                             .font(.callout)
                             .foregroundStyle(.red)
                             .textSelection(.enabled)
-                    } else {
+                    } else if !message.content.isEmpty {
                         FastMarkdownView(text: message.content)
                     }
 
@@ -609,6 +949,84 @@ private struct MessageBubbleView: View {
                 .background(Color.primary.opacity(0.035))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             }
+        }
+    }
+}
+
+private struct ToolCallCardView: View {
+    let record: ToolCallRecord
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.12)) {
+                    expanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    statusIcon
+                    Text(record.name)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    Text(record.argumentsJSON)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    if let ms = record.durationMs {
+                        Text(String(format: "%.0fms", ms))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            if expanded, let result = record.result {
+                ScrollView {
+                    Text(result)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 140)
+                .padding(6)
+                .background(Color(nsColor: .textBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.045))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private var statusIcon: some View {
+        switch record.status {
+        case .pending, .awaitingApproval:
+            Image(systemName: "hand.raised.fill")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+        case .running:
+            ProgressView()
+                .controlSize(.mini)
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption2)
+                .foregroundStyle(.green)
+        case .denied, .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.caption2)
+                .foregroundStyle(.red)
         }
     }
 }
