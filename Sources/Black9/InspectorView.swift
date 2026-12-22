@@ -38,34 +38,47 @@ struct InspectorView: View {
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     switch selectedTab {
                     case .controls:
-                        requestTuningSection
-                        Divider()
-                        samplingSection
+                        inspectorCard { requestTuningSection }
+                        inspectorCard { samplingSection }
                         if store.settings.backend == .mlx {
-                            Divider()
-                            mlxTuningSection
+                            inspectorCard { mlxTuningSection }
                         }
                     case .tools:
-                        toolsSection
+                        inspectorCard { toolsSection }
                     case .wire:
                         if let m = store.lastMetrics {
-                            metricsSection(m)
-                            Divider()
+                            inspectorCard { metricsSection(m) }
                         }
-                        wirePayloadSection
+                        inspectorCard { wirePayloadSection }
                     }
                 }
-                .padding(14)
+                .padding(12)
             }
         }
-        .frame(minWidth: 310, idealWidth: 340, maxWidth: 400)
+        .frame(minWidth: 315, idealWidth: 345, maxWidth: 400)
         .background(
             store.settings.theme == .black
-            ? Color(red: 0.045, green: 0.05, blue: 0.065)
+            ? Color(red: 0.042, green: 0.046, blue: 0.06)
             : Color(nsColor: .controlBackgroundColor)
+        )
+    }
+
+    private func inspectorCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            content()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.primary.opacity(store.settings.theme == .white ? 0.035 : 0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
         )
     }
 

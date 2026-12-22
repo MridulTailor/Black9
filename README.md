@@ -42,7 +42,7 @@ Heavy Electron and WebView chat wrappers waste hundreds of megabytes of Unified 
   - Toggle **Tools** on/off anytime with zero bloat when disabled (`tools` array omitted).
   - Includes **Date & Time**, **Pure-Swift Math Evaluator** (no `eval`/shell), **Wikipedia Lookup** (free Wikimedia API), **Open Web Search** (self-hosted **SearXNG** or zero-key **DuckDuckGo HTML**), **SSRF-Protected Webpage Reader** (blocks loopback/private/metadata IPs), and **Read-Only Workspace File Tools** (strictly scoped to a chosen folder, symlink-canonicalized, blocking `.env`/`.git`/keys).
   - Supports **Ask Before Running** inline approval (`Allow & Run` / `Deny`) or automatic read-only execution—with zero shell or file-write tools by design.
-- **Native Markdown + LaTeX + Themes:** Zero-WebView block + inline Markdown and LaTeX math renderer, 50fps coalesced token streaming, and persistent **System / White / Black** theme switcher.
+- **Native Markdown + LaTeX + Themes + `⌘K` Command Palette:** Zero-WebView block + inline Markdown and LaTeX math renderer, 50fps coalesced token streaming, Raycast-style `⌘K` command bar, floating composer with inline control pills, grouped Inspector cards, and persistent **System / White / Black** theme switcher.
 
 ---
 
@@ -137,8 +137,9 @@ Black9/
 │   └── tune_ollama.sh             # macOS launchctl Flash Attention & KV cache setup
 ├── Sources/Black9/
 │   ├── Black9App.swift            # App entry point & lifecycle cleanup
-│   ├── ChatStore.swift            # State store, 50fps coalescing, MLX process manager
-│   ├── ContentView.swift          # Main split UI, toolbar, telemetry strip, composer
+│   ├── ChatStore.swift            # State store, 50fps coalescing, MLX/Ollama process manager
+│   ├── CommandPaletteView.swift   # Raycast-inspired ⌘K command bar
+│   ├── ContentView.swift          # Unified UI, floating composer, telemetry, sticky tool bar
 │   ├── HardwareGuideView.swift    # Dynamic hardware detector, /api/ps & tuning guide
 │   ├── InspectorView.swift        # Exact Wire JSON inspector, sampling & MLX controls
 │   ├── MLXClient.swift            # OpenAI SSE client for mlx_lm.server + HF cache scan
