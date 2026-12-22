@@ -42,6 +42,16 @@ Heavy Electron and WebView chat wrappers waste hundreds of megabytes of Unified 
 
 ---
 
+## Screenshots
+
+### Apple MLX Mode
+![Black9 running Apple MLX](docs/assets/black9-mlx.jpg)
+
+### Ollama Mode
+![Black9 running Ollama](docs/assets/black9-ollama.jpg)
+
+---
+
 ## Quick Start
 
 ### Requirements
