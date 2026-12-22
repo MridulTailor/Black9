@@ -1,0 +1,211 @@
+import Foundation
+
+@main
+struct VerifyCore {
+    static func main() throws {
+        try testWirePayloadThinkOff()
+        try testWirePayloadThinkAutoAndCustomSampling()
+        testInlineThinkParserChunkSplit()
+        testHardwareInfo()
+        testMarkdownParser()
+        try testMLXWirePayload()
+        testMLXCacheDiscoveryParsing()
+        print("ALL CORE CHECKS PASSED")
+    }
+
+    static func testWirePayloadThinkOff() throws {
+        let client = OllamaClient()
+        var settings = RequestSettings()
+        settings.thinkMode = .off
+        settings.numCtx = 4096
+        settings.keepAlive = "30m"
+        settings.legacyNoThinkPrefix = true
+
+        let history = [ChatMessage(role: .user, content: "Explain KV cache")]
+        let (data, _) = try client.buildChatPayload(
+            model: "qwen3:8b",
+            systemPrompt: "",
+            history: history,
+            settings: settings
+        )
+
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        assert((obj["model"] as? String) == "qwen3:8b")
+        assert((obj["think"] as? Bool) == false)
+        assert((obj["keep_alive"] as? String) == "30m")
+        assert((obj["stream"] as? Bool) == true)
+
+        let msgs = obj["messages"] as! [[String: String]]
+        assert(msgs.count == 1, "Empty system prompt must not add a system message")
+        assert(msgs[0]["content"] == "/no_think\nExplain KV cache")
+
+        let opts = obj["options"] as! [String: Any]
+        assert((opts["num_ctx"] as? Int) == 4096)
+        assert(opts["temperature"] == nil, "Default sampling must not inject extra options")
+    }
+
+    static func testWirePayloadThinkAutoAndCustomSampling() throws {
+        let client = OllamaClient()
+        var settings = RequestSettings()
+        settings.thinkMode = .auto
+        settings.numCtx = 0
+        settings.keepAlive = "0"
+        settings.numPredict = 512
+        settings.customSampling = true
+        settings.temperature = 0.3
+
+        let history = [ChatMessage(role: .user, content: "Hi")]
+        let (data, _) = try client.buildChatPayload(
+            model: "llama3.2",
+            systemPrompt: "Be concise.",
+            history: history,
+            settings: settings
+        )
+
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        assert(obj["think"] == nil, "Think auto must omit think key")
+        assert((obj["keep_alive"] as? Int) == 0, "keep_alive 0 must serialize as integer 0")
+
+        let msgs = obj["messages"] as! [[String: String]]
+        assert(msgs.count == 2)
+        assert(msgs[0]["role"] == "system")
+
+        let opts = obj["options"] as! [String: Any]
+        assert(opts["num_ctx"] == nil)
+        assert((opts["num_predict"] as? Int) == 512)
+        assert((opts["temperature"] as? Double) == 0.3)
+    }
+
+    static func testInlineThinkParserChunkSplit() {
+        var parser = InlineThinkParser()
+        let chunks = ["<thi", "nk>step 1 ", "step 2</th", "ink>\nFinal ", "answer."]
+        var content = ""
+        var thinking = ""
+        for c in chunks {
+            let out = parser.feed(c)
+            content.append(out.content)
+            thinking.append(out.thinking)
+        }
+        let tail = parser.flush()
+        content.append(tail.content)
+        thinking.append(tail.thinking)
+
+        assert(thinking == "step 1 step 2", "Got thinking: \(thinking)")
+        assert(content == "Final answer.", "Got content: \(content)")
+    }
+
+    static func testHardwareInfo() {
+        let hw = SystemHardwareInfo.current()
+        assert(hw.totalMemoryGB > 1.0)
+        assert(!hw.cpuBrand.isEmpty)
+    }
+
+    static func testMarkdownParser() {
+        let sample = """
+        ### 6. Deployment Ideas
+        Don't just run it on `localhost`.
+
+        * **Dockerized:** Containerize it.
+          * Nested item
+        1. **For the DevOps Resume:**
+        * [ ] Do you have a **README.md**?
+        * [x] Done item
+        > Important note
+
+        | Engine | Speed |
+        | --- | --- |
+        | MLX | Fast |
+
+        ---
+
+        ```swift
+        print("hi")
+        ```
+        """
+        let blocks = MarkdownParser.parse(sample)
+        assert(blocks.count == 11, "Expected 11 blocks, got \(blocks.count)")
+        if case .heading(_, let level, let title) = blocks[0] {
+            assert(level == 3 && title == "6. Deployment Ideas")
+        } else { assertionFailure("Expected heading") }
+        if case .paragraph(_, let p) = blocks[1] {
+            assert(p == "Don't just run it on `localhost`.")
+        } else { assertionFailure("Expected paragraph") }
+        if case .listItem(_, let indent, let marker, _) = blocks[2] {
+            assert(indent == 0 && marker == .bullet)
+        } else { assertionFailure("Expected bullet") }
+        if case .listItem(_, let indent, let marker, _) = blocks[3] {
+            assert(indent == 1 && marker == .bullet)
+        } else { assertionFailure("Expected nested bullet") }
+        if case .listItem(_, _, let marker, _) = blocks[4] {
+            assert(marker == .ordered("1"))
+        } else { assertionFailure("Expected ordered list") }
+        if case .listItem(_, _, let marker, _) = blocks[5] {
+            assert(marker == .checkbox(checked: false))
+        } else { assertionFailure("Expected unchecked checkbox") }
+        if case .listItem(_, _, let marker, _) = blocks[6] {
+            assert(marker == .checkbox(checked: true))
+        } else { assertionFailure("Expected checked checkbox") }
+        if case .blockquote(_, let q) = blocks[7] {
+            assert(q == "Important note")
+        } else { assertionFailure("Expected blockquote") }
+        if case .table(_, let headers, let rows) = blocks[8] {
+            assert(headers == ["Engine", "Speed"] && rows == [["MLX", "Fast"]])
+        } else { assertionFailure("Expected table") }
+        if case .divider = blocks[9] { } else { assertionFailure("Expected divider") }
+        if case .code(_, let lang, let code) = blocks[10] {
+            assert(lang == "swift" && code == "print(\"hi\")")
+        } else { assertionFailure("Expected code block") }
+    }
+
+    static func testMLXWirePayload() throws {
+        let mlx = MLXClient()
+        var settings = RequestSettings()
+        settings.backend = .mlx
+        settings.thinkMode = .off
+        settings.numPredict = 1024
+        settings.legacyNoThinkPrefix = true
+        settings.customSampling = true
+        settings.minP = 0.06
+        settings.topK = 35
+        settings.xtcProbability = 0.25
+        settings.mlxDraftModel = "mlx-community/Qwen3-0.6B-4bit"
+        settings.mlxNumDraftTokens = 4
+        settings.stopSequencesText = "<|im_end|>, END"
+
+        let history = [ChatMessage(role: .user, content: "Explain Metal unified memory")]
+        let (data, _) = try mlx.buildChatPayload(
+            model: "mlx-community/Qwen3-4B-4bit",
+            systemPrompt: "",
+            history: history,
+            settings: settings
+        )
+        let obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        assert((obj["model"] as? String) == "mlx-community/Qwen3-4B-4bit")
+        assert((obj["stream"] as? Bool) == true)
+        assert((obj["max_tokens"] as? Int) == 1024)
+        assert((obj["top_k"] as? Int) == 35)
+        assert((obj["min_p"] as? Double) == 0.06)
+        assert((obj["xtc_probability"] as? Double) == 0.25)
+        assert((obj["draft_model"] as? String) == "mlx-community/Qwen3-0.6B-4bit")
+        assert((obj["num_draft_tokens"] as? Int) == 4)
+        assert((obj["stop"] as? [String]) == ["<|im_end|>", "END"])
+        let kwargs = obj["chat_template_kwargs"] as! [String: Any]
+        assert((kwargs["enable_thinking"] as? Bool) == false)
+        let msgs = obj["messages"] as! [[String: String]]
+        assert(msgs.count == 1)
+        assert(msgs[0]["content"] == "/no_think\nExplain Metal unified memory")
+    }
+
+    static func testMLXCacheDiscoveryParsing() {
+        assert(
+            MLXClient.parseHubRepoID(fromCacheDirectoryName: "models--mlx-community--Qwen3-4B-4bit")
+            == "mlx-community/Qwen3-4B-4bit"
+        )
+        assert(MLXClient.parseHubRepoID(fromCacheDirectoryName: "datasets--foo--bar") == nil)
+        assert(MLXClient.parseHubRepoID(fromCacheDirectoryName: "models--invalid") == nil)
+
+        let discovered = MLXClient.discoverCachedModels()
+        assert(!discovered.contains(where: { $0.contains("bge-") || $0.contains("sentence-transformers") }),
+               "Embedding/reranker models must be filtered out: \(discovered)")
+    }
+}

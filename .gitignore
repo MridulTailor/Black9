@@ -1,0 +1,19 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+*.xcuserstate
+xcuserdata/
+
+# Build artifacts & SwiftPM
+build/
+.build/
+.swiftpm/
+DerivedData/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Scratch / temporary
+*.log
+tmp/
